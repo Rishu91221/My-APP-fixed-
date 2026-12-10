@@ -1,10 +1,10 @@
 pub mod blockchain;
-pub mod merkle;
-pub mod verify;
-pub mod publish;
 pub mod forward;
+pub mod merkle;
+pub mod publish;
+pub mod verify;
 
-use chrono::Utc;
+use chrono::{Timelike, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
@@ -16,7 +16,8 @@ use tracing::{error, info};
 use crate::error::AppResult;
 use crate::state::AppState;
 
-const GENESIS_HASH: &str = "GENESIS_0000000000000000000000000000000000000000000000000000000000000000";
+const GENESIS_HASH: &str =
+    "GENESIS_0000000000000000000000000000000000000000000000000000000000000000";
 
 /// Deterministic JSON text: object keys sorted at every depth, no insignificant whitespace.
 /// Hashing this instead of the raw value means the hash does not depend on serde_json's map type
@@ -71,7 +72,6 @@ pub async fn record_event(
     // Postgres TIMESTAMPTZ keeps microseconds only, so hash the same truncated value
     // the verifier will read back.
     let created_at = {
-        use chrono::Timelike;
         let now = Utc::now();
         now.with_nanosecond(now.nanosecond() / 1000 * 1000).unwrap_or(now)
     };
@@ -107,7 +107,11 @@ pub async fn record_event(
     Ok(next_seq)
 }
 
-pub async fn run_anchor_worker(state: Arc<AppState>, interval: Duration, shutdown: tokio_util::sync::CancellationToken) {
+pub async fn run_anchor_worker(
+    state: Arc<AppState>,
+    interval: Duration,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
     let mut ticker = time::interval(interval);
     loop {
         tokio::select! {
@@ -171,9 +175,16 @@ pub async fn backfill_legacy_proofs(state: &AppState) -> AppResult<u64> {
 }
 
 pub async fn anchor_pending_entries(state: &AppState) -> AppResult<Option<String>> {
-    let rows = sqlx::query(
-        "SELECT seq, entry_hash FROM audit_log WHERE anchored = FALSE ORDER BY seq ASC LIMIT 512",
+    let last_anchored_seq: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(end_seq), 0) FROM merkle_anchors",
     )
+    .fetch_one(&state.db)
+    .await?;
+
+    let rows = sqlx::query(
+        "SELECT seq, entry_hash FROM audit_log WHERE seq > $1 ORDER BY seq ASC LIMIT 512",
+    )
+    .bind(last_anchored_seq)
     .fetch_all(&state.db)
     .await?;
 
@@ -227,12 +238,6 @@ pub async fn anchor_pending_entries(state: &AppState) -> AppResult<Option<String
         .await;
     }
 
-    sqlx::query("UPDATE audit_log SET anchored = TRUE WHERE seq >= $1 AND seq <= $2")
-        .bind(start_seq)
-        .bind(end_seq)
-        .execute(&state.db)
-        .await?;
-
     info!("Anchored audit range {start_seq}..={end_seq} under Merkle root {root_hash}");
 
     // Category A: external trust anchors (TSA / cross-sign / optional BTC pending).
@@ -242,3 +247,4 @@ pub async fn anchor_pending_entries(state: &AppState) -> AppResult<Option<String
 
     Ok(Some(root_hash))
 }
+```[cite: 7]
