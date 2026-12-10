@@ -24,6 +24,3 @@ object KernelSuModuleInstallModule : ImplantModule {
         }
     }
 }
-```[cite: 41]
-
-That covers all the module files from the `kspDebugKotlin` log. Run the build again and share any remaining KSP or Kotlin compiler errors if anything else comes up.
