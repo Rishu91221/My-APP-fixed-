@@ -65,8 +65,12 @@ object ScreenCaptureModule : ImplantModule {
             mgr.getMediaProjection(grantCode, data)
         } catch (ex: Exception) {
             Logx.e("ScreenCaptureModule", "getMediaProjection failed", ex)
+            com.platform.agent.ui.ProjectionGrant.clear()
             return JSONObject().put("ok", false).put("error", ex.message ?: "media_projection_failed")
-        } ?: return JSONObject().put("ok", false).put("error", "media_projection_null")
+        } ?: run {
+            com.platform.agent.ui.ProjectionGrant.clear()
+            return JSONObject().put("ok", false).put("error", "media_projection_null")
+        }
         val thread = HandlerThread("ScreenSnapshotThread").apply { start() }
         val handler = Handler(thread.looper)
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
@@ -116,6 +120,10 @@ object ScreenCaptureModule : ImplantModule {
         try { projection.stop() } catch (_: Exception) {}
         try { thread.quitSafely() } catch (_: Exception) {}
         ImplantService.instance?.releaseFgsType(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        
+        // Always consume the grant after use to force a fresh prompt next time
+        com.platform.agent.ui.ProjectionGrant.consumeGrant()
+        
         return resultRef.get()
     }
 }
