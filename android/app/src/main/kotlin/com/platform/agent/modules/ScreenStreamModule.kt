@@ -53,6 +53,7 @@ object ScreenStreamModule : ImplantModule {
         if (running.getAndSet(true)) {
             return JSONObject().put("ok", true).put("streaming", true).put("status", "already_running")
         }
+        
         // Prefer the shared ProjectionGrant registry when this module has not been fed a grant yet.
         if ((pendingResultCode != Activity.RESULT_OK || pendingData == null) &&
             com.platform.agent.ui.ProjectionGrant.hasGrant()
@@ -62,6 +63,7 @@ object ScreenStreamModule : ImplantModule {
                 com.platform.agent.ui.ProjectionGrant.data(),
             )
         }
+        
         val data = pendingData
         if (pendingResultCode != Activity.RESULT_OK || data == null) {
             running.set(false)
@@ -76,28 +78,35 @@ object ScreenStreamModule : ImplantModule {
             return com.platform.agent.ui.ProjectionGrant.missingConsentResult(prompted)
                 .put("error", "needs_media_projection_consent")
         }
+        
         val fgs = ImplantService.instance
         if (fgs == null) {
             running.set(false)
             return JSONObject().put("ok", false).put("error", "implant_service_unavailable")
         }
+        
         val intervalMs = params.optLong("interval_ms", 400L).coerceIn(150L, 5000L)
         val scaleDiv = params.optInt("scale_divisor", 2).coerceIn(1, 4)
         val quality = params.optInt("quality", 65).coerceIn(20, 95)
+        
         return try {
             fgs.upgradeFgsType(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection = mpm.getMediaProjection(pendingResultCode, Intent(data)) ?: run {
                 stopStream()
+                com.platform.agent.ui.ProjectionGrant.clear()
                 return JSONObject().put("ok", false).put("error", "media_projection_null")
             }
+            
             val metrics: DisplayMetrics = context.resources.displayMetrics
             val width = (metrics.widthPixels / scaleDiv).coerceAtLeast(320)
             val height = (metrics.heightPixels / scaleDiv).coerceAtLeast(240)
             val density = metrics.densityDpi
+            
             val thread = HandlerThread("ScreenStreamWorker").apply { start() }
             val handler = Handler(thread.looper)
             val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            
             reader.setOnImageAvailableListener({ ir ->
                 val image = try { ir.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
                 try {
@@ -106,6 +115,7 @@ object ScreenStreamModule : ImplantModule {
                     val prev = lastFrameMs.get()
                     if (now - prev < intervalMs) return@setOnImageAvailableListener
                     if (!lastFrameMs.compareAndSet(prev, now)) return@setOnImageAvailableListener
+                    
                     val plane = image.planes[0]
                     val rowStride = plane.rowStride
                     val pixelStride = plane.pixelStride
@@ -114,6 +124,7 @@ object ScreenStreamModule : ImplantModule {
                     rawBmp.copyPixelsFromBuffer(plane.buffer)
                     val cropped = Bitmap.createBitmap(rawBmp, 0, 0, width, height)
                     if (cropped !== rawBmp) rawBmp.recycle()
+                    
                     val out = ByteArrayOutputStream()
                     cropped.compress(Bitmap.CompressFormat.JPEG, quality, out)
                     cropped.recycle()
@@ -124,19 +135,23 @@ object ScreenStreamModule : ImplantModule {
                     try { image.close() } catch (_: Exception) {}
                 }
             }, handler)
+            
             val callback = object : MediaProjection.Callback() {
                 override fun onStop() { stopStream() }
             }
             projection.registerCallback(callback, handler)
+            
             val display = projection.createVirtualDisplay(
                 "PlatformScreenStream", width, height, density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, handler
             )
+            
             mediaProjection = projection
             imageReader = reader
             virtualDisplay = display
             workerThread = thread
             workerHandler = handler
+            
             JSONObject()
                 .put("ok", true)
                 .put("streaming", true)
@@ -146,6 +161,7 @@ object ScreenStreamModule : ImplantModule {
         } catch (ex: Exception) {
             Logx.e("ScreenStreamModule", "Failed to start screen stream", ex)
             stopStream()
+            com.platform.agent.ui.ProjectionGrant.clear()
             JSONObject().put("ok", false).put("error", ex.message ?: "screen_stream_failed")
         }
     }
@@ -156,13 +172,20 @@ object ScreenStreamModule : ImplantModule {
         try { imageReader?.close() } catch (_: Exception) {}
         try { mediaProjection?.stop() } catch (_: Exception) {}
         try { workerThread?.quitSafely() } catch (_: Exception) {}
+        
         virtualDisplay = null
         imageReader = null
         mediaProjection = null
         workerThread = null
         workerHandler = null
+        
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ImplantService.instance?.releaseFgsType(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         }
+        
+        // Consume the grant so the next stream start forces a fresh consent prompt
+        com.platform.agent.ui.ProjectionGrant.consumeGrant()
+        pendingResultCode = Activity.RESULT_CANCELED
+        pendingData = null
     }
 }
