@@ -1,0 +1,465 @@
+
+name: build-apk
+
+run-name: build-${{ inputs.build_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Unique build ID from the backend
+        required: true
+        type: string
+
+      server_url:
+        description: Backend server URL
+        required: true
+        type: string
+
+      app_name:
+        description: Android application display name
+        required: true
+        type: string
+
+      application_id:
+        description: Android application ID
+        required: true
+        type: string
+
+      cert_sha256:
+        description: Expected release signing certificate SHA-256 fingerprint
+        required: false
+        default: ""
+        type: string
+
+      version_name:
+        description: Application version name
+        required: true
+        type: string
+
+      version_code:
+        description: Positive Android version code
+        required: true
+        type: string
+
+      build_type:
+        description: APK build type
+        required: true
+        type: choice
+        options:
+          - debug
+          - release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-build-${{ inputs.build_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      BUILD_TYPE: ${{ inputs.build_type }}
+      SERVER_URL: ${{ inputs.server_url }}
+      APP_NAME: ${{ inputs.app_name }}
+      APPLICATION_ID: ${{ inputs.application_id }}
+      CERT_SHA256: ${{ inputs.cert_sha256 }}
+      VERSION_NAME: ${{ inputs.version_name }}
+      VERSION_CODE: ${{ inputs.version_code }}
+
+      OUT_DIR: ${{ github.workspace }}/out
+
+      SIGN_RELEASE: "1"
+      REQUIRE_SIGNED: ${{ inputs.build_type == 'release' && '1' || '0' }}
+
+      GRADLE_OPTS: "-Dorg.gradle.workers.max=2 -Dorg.gradle.parallel=false"
+
+    steps:
+      # ------------------------------------------------------------
+      # 1. Get the exact repository source for this workflow run.
+      # ------------------------------------------------------------
+
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # ------------------------------------------------------------
+      # 2. Install Java 17.
+      # ------------------------------------------------------------
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # ------------------------------------------------------------
+      # 3. Cache Gradle dependencies and distributions.
+      #    This reduces repeated Maven Central requests and helps
+      #    avoid HTTP 429 rate-limit failures.
+      # ------------------------------------------------------------
+
+      - name: Configure Gradle dependency cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          cache-write-only-on-success: false
+
+      # ------------------------------------------------------------
+      # 4. Install Android SDK.
+      #    Versions match the Android project configuration.
+      # ------------------------------------------------------------
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install required Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.1.12297006" \
+            "cmake;3.22.1"
+
+          # Accept Android SDK licenses.
+          # pipefail is disabled only for this pipeline because
+          # `yes` can receive SIGPIPE after sdkmanager finishes.
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+
+          echo "ANDROID_HOME=${ANDROID_HOME}"
+          echo "Android SDK installation completed."
+
+      # ------------------------------------------------------------
+      # 5. Validate all build inputs before running Gradle.
+      # ------------------------------------------------------------
+
+      - name: Validate build inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "$BUILD_TYPE" != "debug" && "$BUILD_TYPE" != "release" ]]; then
+            echo "::error::BUILD_TYPE must be debug or release."
+            exit 1
+          fi
+
+          if [[ ! "$BUILD_ID" =~ ^[A-Za-z0-9._-]{1,128}$ ]]; then
+            echo "::error::BUILD_ID contains invalid characters."
+            exit 1
+          fi
+
+          if [[ -z "$SERVER_URL" || -z "$APP_NAME" || -z "$APPLICATION_ID" ]]; then
+            echo "::error::A required build input is missing."
+            exit 1
+          fi
+
+          if [[ -z "$VERSION_NAME" ]]; then
+            echo "::error::VERSION_NAME is required."
+            exit 1
+          fi
+
+          if ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::VERSION_CODE must be a positive integer."
+            exit 1
+          fi
+
+          if (( VERSION_CODE > 2100000000 )); then
+            echo "::error::VERSION_CODE exceeds the Android maximum."
+            exit 1
+          fi
+
+          if ! [[ "$APPLICATION_ID" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]]; then
+            echo "::error::APPLICATION_ID is invalid."
+            exit 1
+          fi
+
+          python3 - "$SERVER_URL" <<'PY'
+          import sys
+          from urllib.parse import urlparse
+
+          value = sys.argv[1]
+          parsed = urlparse(value)
+
+          if parsed.scheme not in ("https", "http") or not parsed.hostname:
+              raise SystemExit("SERVER_URL must be a valid HTTP or HTTPS URL.")
+
+          if parsed.username or parsed.password:
+              raise SystemExit("SERVER_URL must not contain embedded credentials.")
+
+          print("Server URL validated.")
+          PY
+
+          if [[ -n "$CERT_SHA256" ]]; then
+            NORMALIZED_CERT="${CERT_SHA256//:/}"
+            NORMALIZED_CERT="${NORMALIZED_CERT// /}"
+
+            if ! [[ "$NORMALIZED_CERT" =~ ^[A-Fa-f0-9]{64}$ ]]; then
+              echo "::error::CERT_SHA256 must be a valid SHA-256 fingerprint."
+              exit 1
+            fi
+          fi
+
+          # Prevent stale output from being included in this build.
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          echo "Build inputs validated."
+          echo "Build ID: $BUILD_ID"
+          echo "Build type: $BUILD_TYPE"
+          echo "Application ID: $APPLICATION_ID"
+          echo "Version: $VERSION_NAME ($VERSION_CODE)"
+
+      # ------------------------------------------------------------
+      # 6. Decode release signing keystore.
+      #    This step runs only for release builds.
+      # ------------------------------------------------------------
+
+      - name: Decode and validate release keystore
+        if: inputs.build_type == 'release'
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.APK_KEYSTORE_B64 }}
+          KEY_ALIAS: ${{ secrets.APK_KEY_ALIAS }}
+          STORE_PASS: ${{ secrets.APK_STORE_PASS }}
+          KEY_PASS: ${{ secrets.APK_KEY_PASS }}
+          STORE_TYPE_SECRET: ${{ secrets.APK_STORE_TYPE }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$KEYSTORE_B64" ]]; then
+            echo "::error::APK_KEYSTORE_B64 secret is missing."
+            exit 1
+          fi
+
+          if [[ -z "$KEY_ALIAS" || -z "$STORE_PASS" || -z "$KEY_PASS" ]]; then
+            echo "::error::One or more release signing secrets are missing."
+            exit 1
+          fi
+
+          STORE_TYPE="${STORE_TYPE_SECRET:-JKS}"
+
+          case "$STORE_TYPE" in
+            JKS|PKCS12)
+              ;;
+            *)
+              echo "::error::APK_STORE_TYPE must be JKS or PKCS12."
+              exit 1
+              ;;
+          esac
+
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+
+          if [[ ! -s "$KEYSTORE_PATH" ]]; then
+            echo "::error::Decoded keystore is empty."
+            exit 1
+          fi
+
+          # Validate that the keystore can actually be opened.
+          keytool -list \
+            -keystore "$KEYSTORE_PATH" \
+            -storetype "$STORE_TYPE" \
+            -storepass "$STORE_PASS" \
+            -alias "$KEY_ALIAS" >/dev/null
+
+          {
+            echo "APK_KEYSTORE=$KEYSTORE_PATH"
+            echo "APK_KEY_ALIAS=$KEY_ALIAS"
+            echo "APK_STORE_PASS=$STORE_PASS"
+            echo "APK_KEY_PASS=$KEY_PASS"
+            echo "STORE_TYPE=$STORE_TYPE"
+          } >> "$GITHUB_ENV"
+
+          echo "Release keystore decoded and validated."
+
+      # ------------------------------------------------------------
+      # 7. Build APK using the repository's existing build script.
+      # ------------------------------------------------------------
+
+      - name: Build Android APK
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! -f scripts/build_agent_apk.sh ]]; then
+            echo "::error::android/scripts/build_agent_apk.sh was not found."
+            exit 1
+          fi
+
+          bash scripts/build_agent_apk.sh
+
+      # ------------------------------------------------------------
+      # 8. Locate and verify the generated APK.
+      #    Do not trust its filename or metadata as proof of signing.
+      # ------------------------------------------------------------
+
+      - name: Verify APK output and signature
+        id: verify_apk
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mapfile -t APK_FILES < <(
+            find "$OUT_DIR" -maxdepth 1 -type f -name '*.apk' -print
+          )
+
+          if [[ "${#APK_FILES[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one APK in $OUT_DIR; found ${#APK_FILES[@]}."
+            find "$OUT_DIR" -maxdepth 2 -type f -print || true
+            exit 1
+          fi
+
+          APK="${APK_FILES[0]}"
+
+          if [[ ! -s "$APK" ]]; then
+            echo "::error::Generated APK is empty."
+            exit 1
+          fi
+
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+
+          if [[ ! -x "$APKSIGNER" ]]; then
+            echo "::error::Android apksigner was not found."
+            exit 1
+          fi
+
+          VERIFY_OUTPUT="$RUNNER_TEMP/apksigner-verification.txt"
+
+          "$APKSIGNER" verify \
+            --verbose \
+            --print-certs \
+            "$APK" | tee "$VERIFY_OUTPUT"
+
+          if [[ "$BUILD_TYPE" == "release" ]]; then
+            if ! grep -q "Verified" "$VERIFY_OUTPUT"; then
+              echo "::error::Release APK signature verification did not report success."
+              exit 1
+            fi
+
+            if [[ -n "$CERT_SHA256" ]]; then
+              python3 - "$VERIFY_OUTPUT" "$CERT_SHA256" <<'PY'
+          import re
+          import sys
+
+          output_path, expected = sys.argv[1], sys.argv[2]
+
+          expected = re.sub(r"[^0-9a-fA-F]", "", expected).lower()
+
+          with open(output_path, "r", encoding="utf-8") as file:
+              output = file.read()
+
+          actual = re.findall(
+              r"certificate SHA-256 digest:\s*([0-9a-fA-F:]+)",
+              output,
+              flags=re.IGNORECASE,
+          )
+
+          actual = [
+              re.sub(r"[^0-9a-fA-F]", "", item).lower()
+              for item in actual
+          ]
+
+          if not actual:
+              raise SystemExit("No signing certificate SHA-256 digest was reported.")
+
+          if expected not in actual:
+              raise SystemExit(
+                  "APK signing certificate does not match CERT_SHA256."
+              )
+
+          print("APK signing certificate fingerprint matches.")
+          PY
+            fi
+          fi
+
+          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+          echo "APK signature verification completed."
+
+      # ------------------------------------------------------------
+      # 9. Verify build metadata against the actual APK.
+      # ------------------------------------------------------------
+
+      - name: Verify build metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          META="$(find "$OUT_DIR" -maxdepth 1 -type f -name '*.json' -print -quit)"
+
+          if [[ -z "$META" ]]; then
+            echo "::error::Build metadata JSON was not generated."
+            exit 1
+          fi
+
+          APK="${{ steps.verify_apk.outputs.apk_path }}"
+
+          python3 - "$META" "$APK" "$BUILD_TYPE" <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+
+          metadata_path, apk_path, build_type = sys.argv[1:4]
+
+          with open(metadata_path, "r", encoding="utf-8") as file:
+              metadata = json.load(file)
+
+          if metadata.get("build_type") != build_type:
+              raise SystemExit("Metadata build_type does not match the requested build.")
+
+          if not os.path.isfile(apk_path):
+              raise SystemExit("Verified APK file does not exist.")
+
+          metadata_apk = metadata.get("apk_path")
+          if not metadata_apk or os.path.realpath(metadata_apk) != os.path.realpath(apk_path):
+              raise SystemExit("Metadata APK path does not match the verified APK.")
+
+          if not metadata.get("sha256"):
+              raise SystemExit("APK SHA-256 is missing from metadata.")
+
+          digest = hashlib.sha256()
+          with open(apk_path, "rb") as file:
+              for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                  digest.update(chunk)
+
+          actual_sha256 = digest.hexdigest()
+
+          if metadata["sha256"].lower() != actual_sha256:
+              raise SystemExit("APK SHA-256 does not match build metadata.")
+
+          if build_type == "release" and metadata.get("signed") is not True:
+              raise SystemExit("Release metadata does not report a signed APK.")
+
+          print("APK metadata and SHA-256 checks passed.")
+          PY
+
+      # ------------------------------------------------------------
+      # 10. Upload the artifact expected by the Rust backend.
+      # ------------------------------------------------------------
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ inputs.build_id }}
+          path: out/
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 7

@@ -1,0 +1,22 @@
+syntax = "proto3";
+package platform.c2.v1;
+
+message AuditEvent {
+  int64 seq = 1;
+  string prev_hash = 2;
+  string actor = 3;
+  string action = 4;
+  string resource = 5;
+  string details_json = 6;
+  string entry_hash = 7;
+  string created_at = 8;
+}
+
+message MerkleAnchor {
+  int64 id = 1;
+  string root_hash = 2;
+  int32 leaf_count = 3;
+  int64 start_seq = 4;
+  int64 end_seq = 5;
+  string anchor_ref = 6;
+}

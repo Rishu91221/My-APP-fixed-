@@ -1,0 +1,24 @@
+syntax = "proto3";
+package platform.c2.v1;
+
+message CommandEnvelope {
+  string envelope_id = 1;
+  string task_id = 2;
+  string capability = 3;
+  int32 priority = 4;
+  int64 issued_at = 5;
+  string payload_json = 6;
+}
+
+message CommandAck {
+  string task_id = 1;
+  string device_id = 2;
+  string status = 3;
+}
+
+message CommandResult {
+  string task_id = 1;
+  string device_id = 2;
+  bool ok = 3;
+  string result_json = 4;
+}

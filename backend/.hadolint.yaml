@@ -1,0 +1,7 @@
+failure-threshold: warning
+ignored:
+  - DL3008  # pin versions where practical; slim images float patch
+trustedRegistries:
+  - docker.io
+  - gcr.io
+  - ghcr.io

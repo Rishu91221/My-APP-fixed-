@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Merge these entries into the existing app manifest. No dangerous permissions are requested.
+  INTERNET is used only by the optional backend (see backend/HttpBackend.kt).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Needed by HttpBackend for scores and health summaries. Both stay off until configured and consented. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="MY-APP"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <activity
+            android:name=".systemmonitor.SystemMonitorActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".arcade.ArcadeActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".arcade.ArcadeScreenActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".arcade.GameActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density" />
+
+    </application>
+</manifest>

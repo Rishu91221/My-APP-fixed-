@@ -1,0 +1,34 @@
+# Canary deploy pattern — 10% traffic to new revision
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: platform-backend
+spec:
+  replicas: 4
+  strategy:
+    canary:
+      steps:
+        - setWeight: 10
+        - pause: { duration: 10m }
+        - setWeight: 50
+        - pause: { duration: 10m }
+        - setWeight: 100
+      analysis:
+        templates:
+          - templateName: ready-success-rate
+  selector:
+    matchLabels:
+      app: platform-backend
+  template:
+    metadata:
+      labels:
+        app: platform-backend
+    spec:
+      containers:
+        - name: backend
+          image: ghcr.io/org/platform-backend:canary
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8080 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }

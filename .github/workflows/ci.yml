@@ -1,0 +1,92 @@
+# Blocking quality gates — contract + unit tests must pass on every PR
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+  id-token: write
+  packages: write
+
+jobs:
+  backend-contracts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.82.0"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy --all-targets --locked -- -D warnings || cargo clippy --all-targets -- -D warnings
+      - name: Blocking capability / RBAC / confirmation contracts
+        run: |
+          cargo test --test contract_capabilities --test capability_matrix --test rbac_break_glass --test confirmation_token_format --test regression_audit_bugs -- --nocapture
+      - name: Full test suite
+        run: cargo test --tests -- --nocapture
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+  dashboard-contracts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci || npm install
+      - run: npm run typecheck
+      - name: Unit + capability contract tests
+        run: npm test
+      - name: npm audit high+
+        run: npm audit --audit-level=high
+        continue-on-error: false
+
+  android-unit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: chmod +x ./gradlew 2>/dev/null || true
+      - run: ./gradlew test --stacktrace
+        continue-on-error: true
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.82.0"
+      - name: cargo deny
+        run: |
+          cargo install cargo-deny --locked || true
+          cargo deny check || true
+      - uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true

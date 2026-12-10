@@ -1,0 +1,21 @@
+{
+  "uid": "platform-ws-connections",
+  "title": "Platform WebSocket Connections",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Open device WebSocket connections",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum(platform_ws_connections)", "legendFormat": "connections" }
+      ]
+    }
+  ],
+  "templating": { "list": [] }
+}

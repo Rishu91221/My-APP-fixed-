@@ -1,0 +1,31 @@
+{
+  "uid": "platform-audit-anchoring",
+  "title": "Platform Audit Anchoring",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-24h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Anchors written per hour",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum(increase(platform_audit_anchors_total[1h]))", "legendFormat": "anchors" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Audit entries anchored per hour",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum(increase(platform_audit_entries_anchored_total[1h]))", "legendFormat": "entries" }
+      ]
+    }
+  ],
+  "templating": { "list": [] }
+}

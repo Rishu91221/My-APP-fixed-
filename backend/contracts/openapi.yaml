@@ -1,0 +1,52 @@
+openapi: 3.1.0
+info:
+  title: Platform Backend API
+  version: 1.0.0
+paths:
+  /healthz:
+    get:
+      summary: Service health check
+      responses:
+        "200":
+          description: Healthy
+  /api/v1/auth/login:
+    post:
+      summary: Operator login
+      responses:
+        "200":
+          description: JWT issued
+  /api/v1/auth/mfa/verify:
+    post:
+      summary: Verify TOTP MFA code
+      responses:
+        "200":
+          description: MFA-verified JWT issued
+  /api/v1/devices:
+    get:
+      summary: List enrolled devices
+      responses:
+        "200":
+          description: Device list
+    post:
+      summary: Enroll a new device
+      responses:
+        "200":
+          description: Enrolled device credentials
+  /api/v1/tasks:
+    post:
+      summary: Queue a capability task for a device
+      responses:
+        "200":
+          description: Created task
+  /api/v1/handshake:
+    post:
+      summary: Device X3DH key agreement handshake
+      responses:
+        "200":
+          description: Server ephemeral public key
+  /api/v1/poll:
+    post:
+      summary: Device task polling and Double Ratchet command delivery
+      responses:
+        "200":
+          description: Encrypted command envelopes

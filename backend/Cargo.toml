@@ -1,0 +1,75 @@
+[package]
+name = "platform-backend"
+version = "1.0.0"
+edition = "2021"
+default-run = "platform-backend"
+
+[dependencies]
+anyhow = "1.0"
+async-nats = "0.37"
+async-trait = "0.1"
+aws-config = { version = "1.5", features = ["behavior-version-latest"] }
+aws-sdk-s3 = { version = "1.56", default-features = false, features = ["rt-tokio", "rustls"] }
+axum = { version = "0.7", features = ["macros", "ws", "json", "query"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde", "clock"] }
+dotenvy = "0.15"
+futures-util = "0.3"
+argon2 = { version = "0.5", features = ["std", "password-hash"] }
+hkdf = "0.12"
+dashmap = "6"
+tokio-util = { version = "0.7", features = ["rt"] }
+hex = "0.4"
+hmac = "0.12"
+jsonwebtoken = "9.3"
+metrics = "0.23"
+metrics-exporter-prometheus = "0.15"
+rand = "0.8"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+
+# FIX: Added "tokio-rustls-comp" to allow rediss:// (TLS) connections for Upstash
+redis = { version = "0.27", features = ["tokio-comp", "connection-manager", "tokio-rustls-comp"] }
+
+# FIX: Explicitly added rustls with aws-lc-rs to prevent the CryptoProvider panic
+rustls = { version = "0.23", features = ["aws_lc_rs"] }
+
+ring = "0.17"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha1 = "0.10"
+sha2 = "0.10"
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "macros", "migrate"] }
+subtle = "2.6"
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+thiserror = "1.0"
+tokio = { version = "1.40", features = ["full"] }
+tower = { version = "0.4", features = ["util", "timeout", "limit"] }
+tower-http = { version = "0.5", features = ["cors", "trace", "compression-gzip", "timeout", "catch-panic", "request-id", "limit", "set-header"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+[[bin]]
+name = "platform-backend"
+path = "src/main.rs"
+
+[[bin]]
+name = "hash_password"
+path = "src/bin/hash_password.rs"
+
+[[bin]]
+name = "rotate_dek"
+path = "src/bin/rotate_dek.rs"
+
+[[bin]]
+name = "mint_operator"
+path = "src/bin/mint_operator.rs"
+
+[[bin]]
+name = "verify_audit"
+path = "src/bin/verify_audit.rs"
+
+[[bin]]
+name = "recover_deadman"
+path = "src/bin/recover_deadman.rs"

@@ -1,0 +1,22 @@
+groups:
+  - name: platform_runtime
+    rules:
+      - alert: HighFailedLogins
+        expr: increase(platform_auth_failures_total[5m]) > 50
+        for: 2m
+        labels: { severity: warning }
+      - alert: AuditChainBroken
+        expr: platform_audit_chain_valid == 0
+        for: 1m
+        labels: { severity: critical }
+      - alert: DeadmanTriggered
+        expr: platform_deadman_triggered == 1
+        labels: { severity: critical }
+      - alert: StreamSubscriberLag
+        expr: rate(platform_stream_frames_lagged_total[5m]) > 100
+        for: 5m
+        labels: { severity: warning }
+      - alert: BackendNotReady
+        expr: up{job="platform-backend"} == 0
+        for: 2m
+        labels: { severity: critical }

@@ -1,0 +1,29 @@
+groups:
+  - name: platform_slo
+    rules:
+      - alert: ErrorBudgetBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total[5m]))
+          ) > 0.01
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "API error rate > 1% (SLO burn)"
+
+      - alert: TaskLatencyHigh
+        expr: histogram_quantile(0.95, sum(rate(platform_task_dispatch_seconds_bucket[5m])) by (le)) > 5
+        for: 15m
+        labels: { severity: warning }
+
+      - alert: AuditInvalid
+        expr: platform_audit_chain_valid == 0
+        for: 1m
+        labels: { severity: page }
+
+      - alert: StreamLagHigh
+        expr: rate(platform_stream_frames_lagged_total[5m]) > 50
+        for: 10m
+        labels: { severity: warning }

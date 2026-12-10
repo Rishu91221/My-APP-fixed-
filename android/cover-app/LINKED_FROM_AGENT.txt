@@ -1,0 +1,1 @@
+This tree is the companion cover APK. Agent launches it via CoverLauncher. Do not include(:cover-app) into the agent application module.

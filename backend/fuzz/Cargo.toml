@@ -1,0 +1,32 @@
+[package]
+name = "platform-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+
+# Link against the library when available in workspace
+[dependencies.platform-backend]
+path = ".."
+
+[[bin]]
+name = "fuzz_canonical_json"
+path = "fuzz_targets/fuzz_canonical_json.rs"
+doc = false
+test = false
+bench = false
+
+[[bin]]
+name = "fuzz_ratchet"
+path = "fuzz_targets/fuzz_ratchet.rs"
+doc = false
+test = false
+bench = false

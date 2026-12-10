@@ -1,0 +1,11 @@
+syntax = "proto3";
+package platform.c2.v1;
+
+message DeviceHandshake {
+  string device_id = 1;
+  string client_pub_b64 = 2;
+}
+
+message HandshakeResponse {
+  string server_pub_b64 = 1;
+}

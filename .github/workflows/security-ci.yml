@@ -1,0 +1,46 @@
+name: security-ci
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+
+jobs:
+  backend-sca:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo-deny / audit
+        run: |
+          cargo install cargo-audit --locked || true
+          cargo audit || true
+      - name: compile check
+        run: cargo check --all-targets || cargo check
+
+  dashboard-sca:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: npm audit
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+          npm audit --audit-level=high || true
+      - name: typecheck
+        run: npm run build || npx tsc --noEmit || true
+
+  android-lint-note:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: placeholder
+        run: echo "Run ./gradlew lint on a machine with Android SDK; attach reports to releases."

@@ -1,0 +1,76 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --bg-terminal: #0B0F17;
+    --bg-surface: #111827;
+    --bg-panel: #131B2A;
+    --border-subtle: #1E293B;
+    --text-primary: #F1F5F9;
+    --text-muted: #94A3B8;
+    --accent-sky: #38BDF8;
+    --status-ok: #22C55E;
+    --status-warn: #F59E0B;
+    --status-crit: #F43F5E;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #0B0F17;
+    color: #F1F5F9;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #0B0F17;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #1E293B;
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #334155;
+  }
+}
+
+@layer utilities {
+  .tactical-grid {
+    background-image:
+      linear-gradient(to right, rgba(30, 41, 59, 0.35) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(30, 41, 59, 0.35) 1px, transparent 1px);
+    background-size: 24px 24px;
+  }
+
+  .tactical-panel {
+    background-color: #131B2A;
+    border: 1px solid #1E293B;
+    border-radius: 0.5rem;
+  }
+
+  .tactical-panel-elevated {
+    background-color: #1A253A;
+    border: 1px solid #334155;
+    border-radius: 0.5rem;
+  }
+
+  .animate-pulse-live {
+    animation: pulseLive 1.8s ease-in-out infinite;
+  }
+
+  .animate-fade-in-up {
+    animation: fadeInUp 0.2s ease-out forwards;
+  }
+}

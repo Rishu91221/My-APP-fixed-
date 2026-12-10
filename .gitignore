@@ -1,0 +1,18 @@
+
+# Environment secrets
+backend/.env
+backend/.env.bak
+.env
+
+# Node / Dashboard
+node_modules/
+dashboard/node_modules/
+dashboard/dist/
+dashboard/test-results/
+dashboard/playwright-report/
+dashboard/tsc
+dashboard/operator-dashboard@1.0.0
+package-lock.json
+
+# VS Code
+.vscode/

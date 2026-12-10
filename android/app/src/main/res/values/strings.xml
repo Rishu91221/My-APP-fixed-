@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">System Diagnostics</string>
+    <string name="service_channel_name">Background Sync</string>
+    <string name="service_notif_title">System Diagnostics Active</string>
+    <string name="service_notif_text">Maintaining telemetry and diagnostics session</string>
+    <string name="cover_heading">System Health Overview</string>
+    <string name="cover_status">All background telemetry subsystems nominal.</string>
+    <string name="accessibility_service_description">Platform UI automation and accessibility interaction</string>
+    <string name="mdm_policy_ed25519_public_key_hex" translatable="false"></string>
+</resources>

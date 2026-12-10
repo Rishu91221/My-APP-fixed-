@@ -1,0 +1,35 @@
+{
+  "uid": "platform-task-throughput",
+  "title": "Platform Task Throughput",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Tasks dispatched per minute",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (capability, status) (rate(platform_tasks_total[1m])) * 60",
+          "legendFormat": "{{capability}} {{status}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Tasks in last hour",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum(increase(platform_tasks_total[1h]))" }
+      ]
+    }
+  ],
+  "templating": { "list": [] }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "myapp-backend-reference",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Reference implementation of docs/backend-contract.md. Replace the in-memory store and the token check before any real use.",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
