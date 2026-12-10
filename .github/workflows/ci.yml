@@ -28,7 +28,7 @@ jobs:
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
-        run: cargo clippy --all-targets --locked -- -D warnings || cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Blocking capability / RBAC / confirmation contracts
         run: |
           cargo test --test contract_capabilities --test capability_matrix --test rbac_break_glass --test confirmation_token_format --test regression_audit_bugs -- --nocapture
@@ -49,13 +49,12 @@ jobs:
           node-version: "20"
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
-      - run: npm ci || npm install
+      - run: npm ci
       - run: npm run typecheck
       - name: Unit + capability contract tests
         run: npm test
       - name: npm audit high+
         run: npm audit --audit-level=high
-        continue-on-error: false
 
   android-unit:
     runs-on: ubuntu-latest
@@ -68,9 +67,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - run: chmod +x ./gradlew 2>/dev/null || true
+      - run: chmod +x ./gradlew
       - run: ./gradlew test --stacktrace
-        continue-on-error: true
 
   supply-chain:
     runs-on: ubuntu-latest
@@ -84,9 +82,8 @@ jobs:
           toolchain: "1.82.0"
       - name: cargo deny
         run: |
-          cargo install cargo-deny --locked || true
-          cargo deny check || true
+          cargo install cargo-deny --locked
+          cargo deny check
       - uses: rustsec/audit-check@v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-        continue-on-error: true
