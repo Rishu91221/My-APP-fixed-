@@ -12,10 +12,10 @@ object DoCameraPolicyModule : ImplantModule {
         return try {
             val flag = params.optBoolean("disabled", true)
             val result = DeviceOwnerHelper.setCameraDisabled(context, flag)
-    }
-            if (result is JSONObject && !result.has("ok")) result.put("ok", true)
+            if (!result.has("ok")) result.put("ok", true)
             result
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "do_camera_policy_failed")
         }
     }
+}
