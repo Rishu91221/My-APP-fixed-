@@ -22,7 +22,12 @@ import { TypeToConfirm } from '@/components/common/TypeToConfirm';
 import { useCreateTask } from '@/hooks/useTasks';
 import { useStreamStore } from '@/store/streamStore';
 import { useDeviceStream } from '@/hooks/useDeviceStream';
-import type { StreamChannel, StreamChannelBuffer, StreamFrame } from '@/types/stream';
+import type {
+  CommandResultEntry,
+  StreamChannel,
+  StreamChannelBuffer,
+  StreamFrame,
+} from '@/types/stream';
 import { DeviceActionPanel } from '@/components/devices/DeviceActionPanel';
 import { RootReadinessCard } from '@/components/devices/RootReadinessCard';
 import { DeviceTelemetryBar } from '@/components/devices/DeviceTelemetryBar';
@@ -60,6 +65,10 @@ const TABS: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message.trim()) return err.message;
   return fallback;
+}
+
+function asResultRecord(entry: CommandResultEntry): Record<string, unknown> {
+  return entry as unknown as Record<string, unknown>;
 }
 
 /** Lightweight Opus chunk player for live mic stream */
@@ -219,6 +228,7 @@ export function DeviceDetailPage() {
   }, [commandResults]);
 
   const latestResult = visibleResults[0];
+  const latestResultRecord = latestResult ? asResultRecord(latestResult) : null;
 
   const runCapability = useCallback(
     async (capability: string, payload: Record<string, unknown> = {}) => {
@@ -401,8 +411,8 @@ export function DeviceDetailPage() {
           <div className="xl:col-span-7 space-y-4">
             <div className="p-4 rounded-xl bg-[#131B2A] border border-[#1E293B] space-y-3">
               <div className="text-xs font-semibold text-[#F1F5F9]">Latest result</div>
-              {latestResult ? (
-                <CommandResultView result={latestResult.result ?? latestResult} />
+              {latestResult && latestResultRecord ? (
+                <CommandResultView result={latestResultRecord.result ?? latestResult} />
               ) : (
                 <p className="text-[11px] text-[#64748B] py-8 text-center">
                   No results yet. Run an action or open Live / Actions.
@@ -605,7 +615,7 @@ export function DeviceDetailPage() {
             </div>
           ) : (
             visibleResults.map((entry, idx: number) => {
-              const record = entry as Record<string, unknown>;
+              const record = asResultRecord(entry);
               const capability =
                 (typeof record.capability === 'string' && record.capability) ||
                 (typeof record.command === 'string' && record.command) ||
@@ -678,11 +688,11 @@ export function DeviceDetailPage() {
                 Compliance
               </button>
             </div>
-            {latestResult &&
-              ((latestResult as Record<string, unknown>).capability === 'do_status' ||
-                (latestResult as Record<string, unknown>).capability === 'do_compliance') && (
+            {latestResultRecord &&
+              (latestResultRecord.capability === 'do_status' ||
+                latestResultRecord.capability === 'do_compliance') && (
                 <CommandResultView
-                  result={(latestResult as Record<string, unknown>).result ?? latestResult}
+                  result={latestResultRecord.result ?? latestResult}
                 />
               )}
           </div>
