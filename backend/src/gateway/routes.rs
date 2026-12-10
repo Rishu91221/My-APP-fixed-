@@ -8,11 +8,11 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceBuilder;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
-use tower_http::catch_panic::CatchPanicLayer;
-use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 
 use crate::auth::handlers as auth_handlers;
 use crate::gateway::{device_routes, operator_routes, stream_routes};
@@ -24,18 +24,31 @@ async fn health_handler() -> impl IntoResponse {
 
 async fn ready_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let db_ok = sqlx::query_scalar::<_, i32>("SELECT 1")
-        .fetch_one(&state.db).await.is_ok();
+        .fetch_one(&state.db)
+        .await
+        .is_ok();
     let mut redis_ok = false;
     {
         let mut conn = state.redis.clone();
-        redis_ok = redis::cmd("PING").query_async::<String>(&mut conn).await
-            .map(|s| s.eq_ignore_ascii_case("PONG")).unwrap_or(false);
+        redis_ok = redis::cmd("PING")
+            .query_async::<String>(&mut conn)
+            .await
+            .map(|s| s.eq_ignore_ascii_case("PONG"))
+            .unwrap_or(false);
     }
     let nats_ok = true;
     let ready = db_ok && redis_ok;
-    let body = json!({ "status": if ready { "ready" } else { "not_ready" }, "db": db_ok, "redis": redis_ok, "nats": nats_ok });
-    if ready { (StatusCode::OK, axum::Json(body)).into_response() }
-    else { (StatusCode::SERVICE_UNAVAILABLE, axum::Json(body)).into_response() }
+    let body = json!({
+        "status": if ready { "ready" } else { "not_ready" },
+        "db": db_ok,
+        "redis": redis_ok,
+        "nats": nats_ok
+    });
+    if ready {
+        (StatusCode::OK, axum::Json(body)).into_response()
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, axum::Json(body)).into_response()
+    }
 }
 
 async fn metrics_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -43,42 +56,51 @@ async fn metrics_handler(State(state): State<Arc<AppState>>) -> impl IntoRespons
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
-    let origins: Vec<axum::http::HeaderValue> = state.config.cors_allowed_origins.iter()
-        .filter_map(|o| axum::http::HeaderValue::from_str(o).ok()).collect();
+    let origins: Vec<axum::http::HeaderValue> = state
+        .config
+        .cors_allowed_origins
+        .iter()
+        .map(|o| o.trim().trim_end_matches('/'))
+        .filter(|o| !o.is_empty())
+        .filter_map(|o| axum::http::HeaderValue::from_str(o).ok())
+        .collect();
+
+    let allowed_methods = [
+        Method::GET,
+        Method::POST,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ];
+    let allowed_headers = [
+        axum::http::header::AUTHORIZATION,
+        axum::http::header::CONTENT_TYPE,
+        axum::http::header::ACCEPT,
+        axum::http::HeaderName::from_static("x-request-id"),
+    ];
+    let exposed_headers = [
+        axum::http::header::CONTENT_DISPOSITION,
+        axum::http::header::CONTENT_TYPE,
+        axum::http::header::CONTENT_LENGTH,
+    ];
+
     // Fail-open for local dev when ALLOWED_ORIGINS is empty: mirror request origin.
     // Production should set ALLOWED_ORIGINS explicitly (comma-separated).
     let cors = if origins.is_empty() {
         tracing::warn!("ALLOWED_ORIGINS empty — using permissive CORS (dev only)");
         CorsLayer::new()
             .allow_origin(AllowOrigin::mirror_request())
-            .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS])
-            .allow_headers([
-                axum::http::header::AUTHORIZATION,
-                axum::http::header::CONTENT_TYPE,
-                axum::http::header::ACCEPT,
-                axum::http::HeaderName::from_static("x-request-id"),
-            ])
-            .expose_headers([
-                axum::http::header::CONTENT_DISPOSITION,
-                axum::http::header::CONTENT_TYPE,
-                axum::http::header::CONTENT_LENGTH,
-            ])
+            .allow_methods(allowed_methods)
+            .allow_headers(allowed_headers)
+            .expose_headers(exposed_headers)
             .allow_credentials(true)
     } else {
         CorsLayer::new()
             .allow_origin(AllowOrigin::list(origins))
-            .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS])
-            .allow_headers([
-                axum::http::header::AUTHORIZATION,
-                axum::http::header::CONTENT_TYPE,
-                axum::http::header::ACCEPT,
-                axum::http::HeaderName::from_static("x-request-id"),
-            ])
-            .expose_headers([
-                axum::http::header::CONTENT_DISPOSITION,
-                axum::http::header::CONTENT_TYPE,
-                axum::http::header::CONTENT_LENGTH,
-            ])
+            .allow_methods(allowed_methods)
+            .allow_headers(allowed_headers)
+            .expose_headers(exposed_headers)
             .allow_credentials(true)
     };
 
@@ -165,8 +187,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .layer(CatchPanicLayer::new())
                 .layer(SetRequestIdLayer::new(HeaderName::from_static("x-request-id"), MakeRequestUuid))
                 .layer(PropagateRequestIdLayer::new(HeaderName::from_static("x-request-id")))
-                .layer(TraceLayer::new_for_http())
-                .layer(cors),
+                .layer(TraceLayer::new_for_http()),
         )
+        .layer(cors)
         .with_state(state)
 }
