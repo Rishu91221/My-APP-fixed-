@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 type Props = {
   deviceId: string;
+  disabled?: boolean;
   onRootShell?: () => void;
 };
 
@@ -28,7 +29,7 @@ function pickResult(task: any): any {
   return r;
 }
 
-export function RootReadinessCard({ deviceId, onRootShell }: Props) {
+export function RootReadinessCard({ deviceId, disabled = false, onRootShell }: Props) {
   const createTask = useCreateTask();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -37,6 +38,7 @@ export function RootReadinessCard({ deviceId, onRootShell }: Props) {
   const [lastTaskId, setLastTaskId] = useState<string | null>(null);
 
   const probe = useCallback(async () => {
+    if (!deviceId || disabled) return;
     setBusy(true);
     setError(null);
     try {
@@ -47,7 +49,6 @@ export function RootReadinessCard({ deviceId, onRootShell }: Props) {
         payload: {},
       });
       setLastTaskId(task?.id ?? null);
-      // Optimistic: wait briefly then invalidate device tasks so result can appear
       window.setTimeout(() => {
         void qc.invalidateQueries({ queryKey: ['tasks'] });
         void qc.invalidateQueries({ queryKey: ['device', deviceId] });
@@ -57,15 +58,13 @@ export function RootReadinessCard({ deviceId, onRootShell }: Props) {
     } finally {
       setBusy(false);
     }
-  }, [createTask, deviceId, qc]);
+  }, [createTask, deviceId, disabled, qc]);
 
-  // Auto-probe once on mount
   useEffect(() => {
     void probe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deviceId]);
 
-  // Poll tasks query cache for root_status result
   useEffect(() => {
     const t = window.setInterval(() => {
       const cache = qc.getQueriesData({ queryKey: ['tasks'] });
@@ -114,7 +113,7 @@ export function RootReadinessCard({ deviceId, onRootShell }: Props) {
         <button
           type="button"
           onClick={() => void probe()}
-          disabled={busy}
+          disabled={busy || disabled}
           className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B0F17] border border-[#1E293B] text-[10px] text-[#F1F5F9] hover:border-[#38BDF8]/40 disabled:opacity-50"
         >
           <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin text-[#38BDF8]' : 'text-[#38BDF8]'}`} />
