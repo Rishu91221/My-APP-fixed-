@@ -159,14 +159,17 @@ pub async fn list_devices(
         return Ok(Json(json!({ "devices": list })));
     }
     let orgs = operator_member_orgs(&state, &claims).await?;
+    let org_device_ids: Vec<Uuid> = if orgs.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar("SELECT id FROM devices WHERE org_id = ANY($1)")
+            .bind(&orgs)
+            .fetch_all(&state.db)
+            .await?
+    };
     let filtered: Vec<_> = list
         .into_iter()
-        .filter(|d| {
-            d.get("org_id")
-                .and_then(|v| v.as_str())
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .is_some_and(|id| orgs.contains(&id))
-        })
+        .filter(|d| org_device_ids.contains(&d.id))
         .collect();
     Ok(Json(json!({ "devices": filtered })))
 }
