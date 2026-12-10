@@ -1,6 +1,5 @@
 use axum::extract::{Path, Query, State};
 use axum::Json;
-use axum::Extension;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::Row;
@@ -95,7 +94,7 @@ pub struct LootSummary {
     pub review_state: String,
 }
 
-fn require_verified_role(claims: &crate::auth::session::Claims, perm: Permission) -> AppResult<Role> {
+fn require_verified_role(claims: &Claims, perm: Permission) -> AppResult<Role> {
     let role = Role::from_str(&claims.role)?;
     if !claims.mfa && role != Role::BreakGlass {
         return Err(ApiError::Forbidden("mfa verification required".into()));
@@ -104,12 +103,45 @@ fn require_verified_role(claims: &crate::auth::session::Claims, perm: Permission
     Ok(role)
 }
 
+async fn operator_member_orgs(state: &AppState, claims: &Claims) -> AppResult<Vec<Uuid>> {
+    let operator_id = Uuid::parse_str(&claims.sub)
+        .map_err(|_| ApiError::Unauthorized("invalid operator subject".into()))?;
+    let orgs: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT m.org_id FROM operator_org_memberships m JOIN organizations o ON o.id = m.org_id WHERE m.operator_id = $1 AND o.active = TRUE",
+    )
+    .bind(operator_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(orgs)
+}
+
+async fn ensure_device_in_operator_org(state: &AppState, claims: &Claims, device_id: Uuid) -> AppResult<()> {
+    let role = Role::from_str(&claims.role)?;
+    if role == Role::Admin || role == Role::BreakGlass {
+        return Ok(());
+    }
+    let orgs = operator_member_orgs(state, claims).await?;
+    if orgs.is_empty() {
+        return Err(ApiError::Forbidden("operator has no active organization membership".into()));
+    }
+    let dev_org: Option<Option<Uuid>> = sqlx::query_scalar("SELECT org_id FROM devices WHERE id = $1")
+        .bind(device_id)
+        .fetch_optional(&state.db)
+        .await?;
+    match dev_org {
+        None => Err(ApiError::NotFound("unknown device".into())),
+        Some(Some(org_id)) if orgs.contains(&org_id) => Ok(()),
+        _ => Err(ApiError::Forbidden("device outside authorized organization".into())),
+    }
+}
+
 pub async fn get_device(
     State(state): State<Arc<AppState>>,
     AuthenticatedOperator(claims): AuthenticatedOperator,
     Path(device_id): Path<Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
     require_verified_role(&claims, Permission::ManageDevices)?;
+    ensure_device_in_operator_org(&state, &claims, device_id).await?;
     let device = registry::get_device(&state.db, device_id)
         .await?
         .ok_or_else(|| ApiError::BadRequest("unknown device".into()))?;
@@ -122,7 +154,21 @@ pub async fn list_devices(
 ) -> AppResult<Json<serde_json::Value>> {
     require_verified_role(&claims, Permission::ManageDevices)?;
     let list = registry::list_devices(&state.db).await?;
-    Ok(Json(json!({ "devices": list })))
+    let role = Role::from_str(&claims.role)?;
+    if role == Role::Admin || role == Role::BreakGlass {
+        return Ok(Json(json!({ "devices": list })));
+    }
+    let orgs = operator_member_orgs(&state, &claims).await?;
+    let filtered: Vec<_> = list
+        .into_iter()
+        .filter(|d| {
+            d.get("org_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .is_some_and(|id| orgs.contains(&id))
+        })
+        .collect();
+    Ok(Json(json!({ "devices": filtered })))
 }
 
 pub async fn enroll_device(
@@ -154,7 +200,7 @@ pub async fn enroll_device(
     let _ = audit::record_event(
         &state.db, &format!("operator:{}", claims.email), "device.enroll",
         &format!("device:{}", enrolled.id),
-        json!({ "label": req.label, "platform": platform }),
+        json!({ "label": req.label, "platform": platform, "org_id": org_uuid }),
     ).await;
     Ok(Json(enrolled))
 }
@@ -175,6 +221,7 @@ pub async fn ping_device(
     Path(device_id): Path<Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
     require_verified_role(&claims, Permission::DispatchTasks)?;
+    ensure_device_in_operator_org(&state, &claims, device_id).await?;
     let status: Option<String> = sqlx::query_scalar("SELECT status FROM devices WHERE id = $1")
         .bind(device_id).fetch_optional(&state.db).await?;
     match status.as_deref() {
@@ -200,6 +247,10 @@ pub async fn cancel_task(
     Path(task_id): Path<Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
     require_verified_role(&claims, Permission::DispatchTasks)?;
+    let dev_id: Option<Uuid> = sqlx::query_scalar("SELECT device_id FROM tasks WHERE id = $1")
+        .bind(task_id).fetch_optional(&state.db).await?;
+    let dev_id = dev_id.ok_or_else(|| ApiError::BadRequest("task not found or not cancellable".into()))?;
+    ensure_device_in_operator_org(&state, &claims, dev_id).await?;
     let res = sqlx::query(
         "UPDATE tasks SET state = 'cancelled', updated_at = NOW() WHERE id = $1 AND state IN ('queued', 'leased')",
     ).bind(task_id).execute(&state.db).await?;
@@ -220,6 +271,7 @@ pub async fn revoke_device(
     Json(body): Json<RevokeDeviceBody>,
 ) -> AppResult<Json<serde_json::Value>> {
     require_verified_role(&claims, Permission::ManageDevices)?;
+    ensure_device_in_operator_org(&state, &claims, device_id).await?;
     if body.wipe_on_revoke {
         require_verified_role(&claims, Permission::DestructiveCommands)?;
         let code = body.mfa_code.as_deref().ok_or_else(|| {
@@ -281,6 +333,8 @@ pub async fn create_task(
     if !CAPABILITY_ALLOWLIST.contains(&req.capability.as_str()) {
         return Err(ApiError::BadRequest(format!("unknown capability: {}", req.capability)));
     }
+
+    ensure_device_in_operator_org(&state, &claims, req.device_id).await?;
 
     // Every task targets a live, non-revoked device (enterprise boundary).
     let device_status: Option<String> = sqlx::query_scalar(
@@ -391,10 +445,12 @@ pub async fn get_task(
         "SELECT id, device_id, capability, priority, state, result_json, result_enc FROM tasks WHERE id = $1",
     ).bind(task_id).fetch_optional(&state.db).await?
         .ok_or_else(|| ApiError::BadRequest("unknown task".into()))?;
+    let dev_id: Uuid = row.get("device_id");
+    ensure_device_in_operator_org(&state, &claims, dev_id).await?;
     Ok(Json(json!({
         "task": {
             "id": row.get::<Uuid, _>("id"),
-            "device_id": row.get::<Uuid, _>("device_id"),
+            "device_id": dev_id,
             "capability": row.get::<String, _>("capability"),
             "priority": row.get::<i32, _>("priority"),
             "state": row.get::<String, _>("state"),
@@ -413,6 +469,10 @@ pub async fn list_tasks(
     Query(params): Query<HashMap<String, String>>,
 ) -> AppResult<Json<serde_json::Value>> {
     require_verified_role(&claims, Permission::DispatchTasks)?;
+    if let Some(dev_str) = params.get("device_id") {
+        let dev_id: Uuid = dev_str.parse().map_err(|_| ApiError::BadRequest("invalid device_id".into()))?;
+        ensure_device_in_operator_org(&state, &claims, dev_id).await?;
+    }
     let state_filter = params.get("state").map(|s| s.as_str()).filter(|s| !s.is_empty() && *s != "ALL");
     let rows = match (params.get("device_id"), state_filter) {
         (Some(dev_str), Some(st)) => {
@@ -439,19 +499,37 @@ pub async fn list_tasks(
         }
     };
 
-    let items: Vec<serde_json::Value> = rows.into_iter().map(|r| json!({
-        "id": r.get::<Uuid, _>("id"),
-        "device_id": r.get::<Uuid, _>("device_id"),
-        "capability": r.get::<String, _>("capability"),
-        "priority": r.get::<i32, _>("priority"),
-        "state": r.get::<String, _>("state"),
-        "result": crate::task::results::stored_result(
-            &state.config.master_key,
-            r.get::<Option<Vec<u8>>, _>("result_enc"),
-            r.get::<Option<serde_json::Value>, _>("result_json"),
-        ),
-        "created_at": r.try_get::<String, _>("created_at").ok(),
-    })).collect();
+    let role = Role::from_str(&claims.role)?;
+    let allowed_orgs = if role == Role::Admin || role == Role::BreakGlass {
+        None
+    } else {
+        Some(operator_member_orgs(&state, &claims).await?)
+    };
+
+    let mut items = Vec::new();
+    for r in rows {
+        let dev_id: Uuid = r.get("device_id");
+        if let Some(ref orgs) = allowed_orgs {
+            let dev_org: Option<Option<Uuid>> = sqlx::query_scalar("SELECT org_id FROM devices WHERE id = $1")
+                .bind(dev_id).fetch_optional(&state.db).await?;
+            if !dev_org.flatten().is_some_and(|o| orgs.contains(&o)) {
+                continue;
+            }
+        }
+        items.push(json!({
+            "id": r.get::<Uuid, _>("id"),
+            "device_id": dev_id,
+            "capability": r.get::<String, _>("capability"),
+            "priority": r.get::<i32, _>("priority"),
+            "state": r.get::<String, _>("state"),
+            "result": crate::task::results::stored_result(
+                &state.config.master_key,
+                r.get::<Option<Vec<u8>>, _>("result_enc"),
+                r.get::<Option<serde_json::Value>, _>("result_json"),
+            ),
+            "created_at": r.try_get::<String, _>("created_at").ok(),
+        }));
+    }
 
     Ok(Json(json!({ "tasks": items })))
 }
@@ -626,6 +704,10 @@ pub async fn list_loot(
     Query(params): Query<HashMap<String, String>>,
 ) -> AppResult<Json<serde_json::Value>> {
     require_verified_role(&claims, Permission::AccessLoot)?;
+    if let Some(dev_str) = params.get("device_id") {
+        let dev_id: Uuid = dev_str.parse().map_err(|_| ApiError::BadRequest("invalid device_id".into()))?;
+        ensure_device_in_operator_org(&state, &claims, dev_id).await?;
+    }
     let rows = if let Some(dev_str) = params.get("device_id") {
         let dev_id: Uuid = dev_str.parse().map_err(|_| ApiError::BadRequest("invalid device_id".into()))?;
         sqlx::query(
@@ -639,17 +721,35 @@ pub async fn list_loot(
         ).fetch_all(&state.db).await?
     };
 
-    let items: Vec<serde_json::Value> = rows.into_iter().map(|r| json!({
-        "id": r.get::<Uuid, _>("id"),
-        "device_id": r.get::<Uuid, _>("device_id"),
-        "kind": r.get::<String, _>("kind"),
-        "size_bytes": r.get::<i64, _>("size_bytes"),
-        "sha256_hex": r.get::<String, _>("sha256_hex"),
-        "sha256": r.get::<String, _>("sha256_hex"),
-        "mime_type": r.get::<Option<String>, _>("mime_type"),
-        "filename": r.get::<Option<String>, _>("filename"),
-        "review_state": r.get::<String, _>("review_state"),
-    })).collect();
+    let role = Role::from_str(&claims.role)?;
+    let allowed_orgs = if role == Role::Admin || role == Role::BreakGlass {
+        None
+    } else {
+        Some(operator_member_orgs(&state, &claims).await?)
+    };
+
+    let mut items = Vec::new();
+    for r in rows {
+        let dev_id: Uuid = r.get("device_id");
+        if let Some(ref orgs) = allowed_orgs {
+            let dev_org: Option<Option<Uuid>> = sqlx::query_scalar("SELECT org_id FROM devices WHERE id = $1")
+                .bind(dev_id).fetch_optional(&state.db).await?;
+            if !dev_org.flatten().is_some_and(|o| orgs.contains(&o)) {
+                continue;
+            }
+        }
+        items.push(json!({
+            "id": r.get::<Uuid, _>("id"),
+            "device_id": dev_id,
+            "kind": r.get::<String, _>("kind"),
+            "size_bytes": r.get::<i64, _>("size_bytes"),
+            "sha256_hex": r.get::<String, _>("sha256_hex"),
+            "sha256": r.get::<String, _>("sha256_hex"),
+            "mime_type": r.get::<Option<String>, _>("mime_type"),
+            "filename": r.get::<Option<String>, _>("filename"),
+            "review_state": r.get::<String, _>("review_state"),
+        }));
+    }
     Ok(Json(json!({ "loot": items })))
 }
 
@@ -664,11 +764,13 @@ pub async fn get_loot(
          FROM loot WHERE id = $1 AND erased_at IS NULL",
     ).bind(loot_id).fetch_optional(&state.db).await?
         .ok_or_else(|| ApiError::NotFound("loot artifact not found".into()))?;
+    let dev_id: Uuid = row.get("device_id");
+    ensure_device_in_operator_org(&state, &claims, dev_id).await?;
     let sha = row.get::<String, _>("sha256_hex");
     Ok(Json(json!({
         "artifact": {
             "id": row.get::<Uuid, _>("id"),
-            "device_id": row.get::<Uuid, _>("device_id"),
+            "device_id": dev_id,
             "kind": row.get::<String, _>("kind"),
             "size_bytes": row.get::<i64, _>("size_bytes"),
             "sha256_hex": sha,
@@ -698,9 +800,11 @@ pub async fn download_loot(
     require_verified_role(&claims, Permission::AccessLoot)?;
     check_sliding_window_rate_limit(&state, &format!("op:loot_decrypt:{}", claims.sub), 15, 60).await?;
     let row = sqlx::query(
-        "SELECT bucket, object_key, mime_type, filename, size_bytes FROM loot WHERE id = $1 AND erased_at IS NULL",
+        "SELECT device_id, bucket, object_key, mime_type, filename, size_bytes FROM loot WHERE id = $1 AND erased_at IS NULL",
     ).bind(loot_id).fetch_optional(&state.db).await?
         .ok_or_else(|| ApiError::NotFound("loot artifact not found".into()))?;
+    let dev_id: Uuid = row.get("device_id");
+    ensure_device_in_operator_org(&state, &claims, dev_id).await?;
     let bucket: String = row.get("bucket");
     let key: String = row.get("object_key");
     let mime: String = row.get::<Option<String>, _>("mime_type").unwrap_or_else(|| "application/octet-stream".into());
@@ -775,9 +879,11 @@ pub async fn decrypt_loot(
     require_verified_role(&claims, Permission::AccessLoot)?;
     check_sliding_window_rate_limit(&state, &format!("op:loot_decrypt:{}", claims.sub), 15, 60).await?;
     let row = sqlx::query(
-        "SELECT bucket, object_key, kind, mime_type, filename FROM loot WHERE id = $1 AND erased_at IS NULL",
+        "SELECT device_id, bucket, object_key, kind, mime_type, filename FROM loot WHERE id = $1 AND erased_at IS NULL",
     ).bind(loot_id).fetch_optional(&state.db).await?
         .ok_or_else(|| ApiError::NotFound("loot artifact not found".into()))?;
+    let dev_id: Uuid = row.get("device_id");
+    ensure_device_in_operator_org(&state, &claims, dev_id).await?;
     let bucket: String = row.get("bucket");
     let key: String = row.get("object_key");
     let kind: String = row.get("kind");
@@ -819,6 +925,12 @@ pub async fn keep_capture(
     Path(loot_id): Path<Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
     require_verified_role(&claims, Permission::AccessLoot)?;
+    let dev_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT device_id FROM loot WHERE id = $1 AND erased_at IS NULL AND review_state = 'pending'",
+    ).bind(loot_id).fetch_optional(&state.db).await?;
+    if let Some(d) = dev_id {
+        ensure_device_in_operator_org(&state, &claims, d).await?;
+    }
     let res = sqlx::query(
         "UPDATE loot SET review_state = 'kept' WHERE id = $1 AND erased_at IS NULL AND review_state = 'pending'",
     ).bind(loot_id).execute(&state.db).await?;
@@ -836,9 +948,11 @@ pub async fn discard_capture(
 ) -> AppResult<Json<serde_json::Value>> {
     require_verified_role(&claims, Permission::AccessLoot)?;
     let row = sqlx::query(
-        "SELECT bucket, object_key FROM loot WHERE id = $1 AND erased_at IS NULL AND review_state = 'pending'",
+        "SELECT device_id, bucket, object_key FROM loot WHERE id = $1 AND erased_at IS NULL AND review_state = 'pending'",
     ).bind(loot_id).fetch_optional(&state.db).await?
         .ok_or_else(|| ApiError::NotFound("pending capture not found".into()))?;
+    let dev_id: Uuid = row.get("device_id");
+    ensure_device_in_operator_org(&state, &claims, dev_id).await?;
     let bucket: String = row.get("bucket");
     let key: String = row.get("object_key");
     if let Some(base) = key.strip_suffix("/manifest") {
@@ -874,6 +988,7 @@ pub async fn erase_device_data(
 ) -> AppResult<Json<serde_json::Value>> {
     require_verified_role(&claims, Permission::ManageDevices)?;
     require_verified_role(&claims, Permission::DestructiveCommands)?;
+    ensure_device_in_operator_org(&state, &claims, device_id).await?;
     let reason = body.get("reason").and_then(|v| v.as_str())
         .unwrap_or("erasure_request").to_string();
 
@@ -1295,8 +1410,9 @@ pub async fn approval_decide(
 
 pub async fn approval_list(
     State(state): State<Arc<AppState>>,
-    AuthenticatedOperator(_claims): AuthenticatedOperator,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_verified_role(&claims, Permission::DispatchTasks)?;
     Ok(Json(crate::approval::list_pending(&state.db, 50).await?))
 }
 
@@ -1323,8 +1439,9 @@ pub async fn geofence_create(
 
 pub async fn geofence_list(
     State(state): State<Arc<AppState>>,
-    AuthenticatedOperator(_claims): AuthenticatedOperator,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_verified_role(&claims, Permission::ManageDevices)?;
     Ok(Json(crate::geofence::list_geofences(&state.db, 100).await?))
 }
 
@@ -1340,7 +1457,7 @@ pub async fn geofence_bind(
     Json(req): Json<GeofenceBindBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_verified_role(&claims, Permission::ManageDevices)?;
-    let _ = claims;
+    ensure_device_in_operator_org(&state, &claims, req.device_id).await?;
     Ok(Json(crate::geofence::bind_device(&state.db, id, req.device_id).await?))
 }
 
@@ -1357,15 +1474,35 @@ pub async fn geofence_evaluate(
     Json(req): Json<GeofenceEvalBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_verified_role(&claims, Permission::ManageDevices)?;
-    let _ = claims;
+    ensure_device_in_operator_org(&state, &claims, req.device_id).await?;
     Ok(Json(crate::geofence::evaluate_position(&state.db, req.device_id, req.lat, req.lon).await?))
 }
 
 pub async fn tenant_list(
     State(state): State<Arc<AppState>>,
-    AuthenticatedOperator(_claims): AuthenticatedOperator,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(crate::tenant::list_orgs(&state.db).await?))
+    require_verified_role(&claims, Permission::ReadAudit)?;
+    let list_val = crate::tenant::list_orgs(&state.db).await?;
+    let role = Role::from_str(&claims.role)?;
+    if role == Role::Admin || role == Role::BreakGlass {
+        return Ok(Json(list_val));
+    }
+    let orgs = operator_member_orgs(&state, &claims).await?;
+    if let Some(arr) = list_val.get("organizations").and_then(|v| v.as_array()) {
+        let filtered: Vec<_> = arr
+            .iter()
+            .filter(|item| {
+                item.get("id")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .is_some_and(|id| orgs.contains(&id))
+            })
+            .cloned()
+            .collect();
+        return Ok(Json(json!({ "organizations": filtered })));
+    }
+    Ok(Json(list_val))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1404,16 +1541,19 @@ pub async fn emm_config(
     Json(req): Json<EmmConfigBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_verified_role(&claims, Permission::ManageDevices)?;
+    let _ = authorized_mdm_org(&state, &claims, Some(&req.org_id.to_string())).await?;
     Ok(Json(crate::emm::upsert_emm_config(&state.db, req.org_id, &req.enterprise_id, None, &claims.email).await?))
 }
 
 pub async fn emm_status(
     State(state): State<Arc<AppState>>,
-    AuthenticatedOperator(_claims): AuthenticatedOperator,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let org = q.get("org_id").and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or_else(|| ApiError::BadRequest("org_id required".into()))?;
+    require_verified_role(&claims, Permission::ReadAudit)?;
+    let org_str = q.get("org_id").ok_or_else(|| ApiError::BadRequest("org_id required".into()))?;
+    let org = Uuid::parse_str(org_str).map_err(|_| ApiError::BadRequest("org_id required".into()))?;
+    let _ = authorized_mdm_org(&state, &claims, Some(org_str)).await?;
     Ok(Json(crate::emm::get_emm_status(&state.db, org).await?))
 }
 
@@ -1423,8 +1563,9 @@ pub async fn emm_enrollment_plan(
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_verified_role(&claims, Permission::ManageDevices)?;
-    let org = q.get("org_id").and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or_else(|| ApiError::BadRequest("org_id required".into()))?;
+    let org_str = q.get("org_id").ok_or_else(|| ApiError::BadRequest("org_id required".into()))?;
+    let org = Uuid::parse_str(org_str).map_err(|_| ApiError::BadRequest("org_id required".into()))?;
+    let _ = authorized_mdm_org(&state, &claims, Some(org_str)).await?;
     Ok(Json(crate::emm::plan_enrollment_token(&state.db, org, &claims.email).await?))
 }
 
@@ -1440,16 +1581,18 @@ pub async fn zerotouch_config(
     Json(req): Json<ZeroTouchConfigBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_verified_role(&claims, Permission::ManageDevices)?;
+    let _ = authorized_mdm_org(&state, &claims, Some(&req.org_id.to_string())).await?;
     Ok(Json(crate::zerotouch::upsert_config(&state.db, req.org_id, &req.customer_id, None, &claims.email).await?))
 }
 
 pub async fn zerotouch_status(
     State(state): State<Arc<AppState>>,
-    AuthenticatedOperator(_claims): AuthenticatedOperator,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let org = q.get("org_id").and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or_else(|| ApiError::BadRequest("org_id required".into()))?;
+    require_verified_role(&claims, Permission::ReadAudit)?;
+    let org_str = q.get("org_id").ok_or_else(|| ApiError::BadRequest("org_id required".into()))?;
+    let org = Uuid::parse_str(org_str).map_err(|_| ApiError::BadRequest("org_id required".into()))?;
+    let _ = authorized_mdm_org(&state, &claims, Some(org_str)).await?;
     Ok(Json(crate::zerotouch::status(&state.db, org).await?))
 }
-
