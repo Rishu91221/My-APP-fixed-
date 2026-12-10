@@ -13,10 +13,10 @@ object DeviceOwnerKioskModule : ImplantModule {
             val raw = params.optString("packages", context.packageName)
             val packages = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
             val result = DeviceOwnerHelper.setLockTaskPackages(context, packages)
-    }
-            if (result is JSONObject && !result.has("ok")) result.put("ok", true)
+            if (!result.has("ok")) result.put("ok", true)
             result
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "do_kiosk_failed")
         }
     }
+}
