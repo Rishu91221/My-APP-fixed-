@@ -1,9 +1,9 @@
-use axum::extract::State;
-use axum::http::HeaderMap;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
+use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::Json;
-use rand::{rngs::OsRng, RngCore};
+use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -178,7 +178,11 @@ pub async fn login(
         &email,
         &role_str,
         false,
-        if mfa_enabled { MFA_CHALLENGE_TTL_SEC } else { state.config.jwt_ttl_sec },
+        if mfa_enabled {
+            MFA_CHALLENGE_TTL_SEC
+        } else {
+            state.config.jwt_ttl_sec
+        },
     )
     .await?;
 
@@ -225,7 +229,9 @@ pub async fn verify_mfa(
     }
     let mut redis_conn = state.redis.clone();
     if is_jwt_revoked(&mut redis_conn, &claims.jti).await? {
-        return Err(ApiError::Unauthorized("challenge token has been used or revoked".into()));
+        return Err(ApiError::Unauthorized(
+            "challenge token has been used or revoked".into(),
+        ));
     }
     let op_id: Uuid = claims
         .sub
@@ -250,12 +256,13 @@ pub async fn verify_mfa(
     let Some(step) = mfa::matched_totp_step(&secret_bytes, &req.code) else {
         return Err(ApiError::Unauthorized("invalid mfa code".into()));
     };
-    let claimed = sqlx::query("UPDATE operators SET mfa_last_step = $1 WHERE id = $2 AND mfa_last_step < $1")
-        .bind(step)
-        .bind(op_id)
-        .execute(&state.db)
-        .await?
-        .rows_affected();
+    let claimed =
+        sqlx::query("UPDATE operators SET mfa_last_step = $1 WHERE id = $2 AND mfa_last_step < $1")
+            .bind(step)
+            .bind(op_id)
+            .execute(&state.db)
+            .await?
+            .rows_affected();
     if claimed == 0 {
         return Err(ApiError::Unauthorized("invalid mfa code".into()));
     }
@@ -264,8 +271,14 @@ pub async fn verify_mfa(
     }
 
     let verified_token = issue_tracked_token(
-        &state, op_id, &email, &role_str, true, state.config.jwt_ttl_sec,
-    ).await?;
+        &state,
+        op_id,
+        &email,
+        &role_str,
+        true,
+        state.config.jwt_ttl_sec,
+    )
+    .await?;
 
     Ok(Json(json!({
         "ok": true,
@@ -293,7 +306,9 @@ pub async fn change_password(
         return Err(ApiError::Unauthorized("session has been revoked".into()));
     }
     if req.new_password.len() < 12 {
-        return Err(ApiError::BadRequest("new password must be at least 12 characters".into()));
+        return Err(ApiError::BadRequest(
+            "new password must be at least 12 characters".into(),
+        ));
     }
     if req.new_password.len() > 1024 {
         return Err(ApiError::BadRequest("new password is too long".into()));
@@ -307,7 +322,9 @@ pub async fn change_password(
     let stored: String = row.get("password_hash");
     let (current_ok, _) = verify_password_hash(&req.current_password, &stored);
     if !current_ok {
-        return Err(ApiError::Unauthorized("current password is incorrect".into()));
+        return Err(ApiError::Unauthorized(
+            "current password is incorrect".into(),
+        ));
     }
     let new_hash = hash_password(&req.new_password)?;
     sqlx::query("UPDATE operators SET password_hash = $1 WHERE id::text = $2")
@@ -337,7 +354,9 @@ pub async fn regenerate_mfa(
         .await?
         .ok_or_else(|| ApiError::NotFound("operator not found".into()))?;
     if enabled && !claims.mfa {
-        return Err(ApiError::Forbidden("mfa verification required to regenerate mfa".into()));
+        return Err(ApiError::Forbidden(
+            "mfa verification required to regenerate mfa".into(),
+        ));
     }
 
     let mut secret = [0u8; 20];
@@ -346,11 +365,12 @@ pub async fn regenerate_mfa(
     let secret_b32 = mfa::base32_no_pad(&secret);
     let label = claims.email.replace(' ', "%20");
 
-    let updated = sqlx::query("UPDATE operators SET mfa_pending_secret = $1 WHERE id::text = $2 RETURNING id")
-        .bind(&secret_hex)
-        .bind(&operator_id)
-        .fetch_optional(&state.db)
-        .await?;
+    let updated =
+        sqlx::query("UPDATE operators SET mfa_pending_secret = $1 WHERE id::text = $2 RETURNING id")
+            .bind(&secret_hex)
+            .bind(&operator_id)
+            .fetch_optional(&state.db)
+            .await?;
     if updated.is_none() {
         return Err(ApiError::NotFound("operator not found".into()));
     }
@@ -392,8 +412,9 @@ pub async fn confirm_mfa(
     let email: String = row.get("email");
     let role_str: String = row.get("role");
     let pending: Option<String> = row.get("mfa_pending_secret");
-    let pending_hex = pending
-        .ok_or_else(|| ApiError::BadRequest("no pending mfa secret; request a new one".into()))?;
+    let pending_hex = pending.ok_or_else(|| {
+        ApiError::BadRequest("no pending mfa secret; request a new one".into())
+    })?;
     let secret_bytes = hex::decode(&pending_hex)
         .map_err(|_| ApiError::Internal("pending mfa secret is corrupt".into()))?;
 
@@ -410,12 +431,20 @@ pub async fn confirm_mfa(
     .await?
     .rows_affected();
     if activated == 0 {
-        return Err(ApiError::BadRequest("pending mfa secret changed; retry with the newest secret".into()));
+        return Err(ApiError::BadRequest(
+            "pending mfa secret changed; retry with the newest secret".into(),
+        ));
     }
 
     let verified_token = issue_tracked_token(
-        &state, op_id, &email, &role_str, true, state.config.jwt_ttl_sec,
-    ).await?;
+        &state,
+        op_id,
+        &email,
+        &role_str,
+        true,
+        state.config.jwt_ttl_sec,
+    )
+    .await?;
     Ok(Json(json!({
         "ok": true,
         "mfa_enabled": true,
