@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Ban, Plus, RefreshCw } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { Modal } from '@/components/layout/Modal';
@@ -166,7 +166,7 @@ export function TasksPage() {
                     </span>
                   </td>
                   <td className="py-3 px-4 text-[#94A3B8]">
-                    {formatRelativeTime(task.created_at)}
+                    {task.created_at ? formatRelativeTime(task.created_at) : '—'}
                   </td>
                   <td className="py-3 px-4 text-right">
                     {canCancel ? (
