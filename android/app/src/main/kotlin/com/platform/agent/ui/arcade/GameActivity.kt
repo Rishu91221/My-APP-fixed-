@@ -14,7 +14,6 @@ import org.godotengine.godot.Godot
 import org.godotengine.godot.GodotActivity
 import org.godotengine.godot.plugin.GodotPlugin
 import org.json.JSONObject
-import java.io.File
 import java.time.LocalDate
 
 /**
@@ -26,19 +25,12 @@ class GameActivity : GodotActivity() {
     companion object {
         const val EXTRA_GAME_ID = "game_id"
 
-        /** True when assets contain an exported Godot main pack or project. */
+        /** True when assets contain an exported Godot main pack. */
         fun godotPackAvailable(activity: android.app.Activity): Boolean {
             return try {
-                val am = activity.assets
-                // Primary: exported pack produced for this single-APK build
-                try {
-                    am.open("myapp_games.pck").close()
-                    return true
-                } catch (_: Exception) {
-                }
-                val names = am.list("")?.toList().orEmpty()
-                if (names.any { it.endsWith(".pck") }) return true
-                am.list("godot_project")?.isNotEmpty() == true
+                // Only check for the compiled .pck file
+                activity.assets.open("myapp_games.pck").close()
+                true
             } catch (_: Exception) {
                 false
             }
@@ -52,7 +44,7 @@ class GameActivity : GodotActivity() {
         gameId = intent.getStringExtra(EXTRA_GAME_ID) ?: ArcadeRepository.DEFAULT_GAME
 
         if (!godotPackAvailable(this)) {
-            // Always-playable path without a Godot editor export in CI.
+            // Always-playable path without a Godot export in CI.
             startActivity(
                 Intent(this, NativeFallbackGameActivity::class.java)
                     .putExtra(EXTRA_GAME_ID, gameId)
@@ -71,32 +63,11 @@ class GameActivity : GodotActivity() {
     }
 
     override fun getCommandLine(): MutableList<String> {
-        // Prefer explicit pack if present; else point at shipped project folder.
         val line = mutableListOf<String>()
-        try {
-            // Prefer the shipped full-graphics pack
-            val hasPrimary = try {
-                assets.open("myapp_games.pck").close()
-                true
-            } catch (_: Exception) {
-                false
-            }
-            if (hasPrimary) {
-                line.add("--main-pack")
-                line.add("res://myapp_games.pck")
-            } else {
-                val packs = assets.list("")?.filter { it.endsWith(".pck") }.orEmpty()
-                if (packs.isNotEmpty()) {
-                    line.add("--main-pack")
-                    line.add("res://${packs.first()}")
-                } else {
-                    line.add("--path")
-                    line.add("godot_project")
-                }
-            }
-        } catch (_: Exception) {
-            // Default engine command line
-        }
+        // Android's asset manager expects the path relative to the assets folder.
+        // The 'res://' prefix is for internal Godot filesystems, not the APK's native assets.
+        line.add("--main-pack")
+        line.add("myapp_games.pck")
         return line
     }
 
