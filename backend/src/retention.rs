@@ -11,12 +11,16 @@ use crate::artifact::s3;
 use crate::error::AppResult;
 use crate::state::AppState;
 
+const RETENTION_BATCH_LIMIT: i64 = 100;
+
 pub async fn run_retention_worker(
     state: Arc<AppState>,
     interval: Duration,
     shutdown: tokio_util::sync::CancellationToken,
 ) {
     let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => break,
@@ -78,31 +82,43 @@ async fn apply_retention(state: &AppState) -> AppResult<()> {
     let pending: Vec<(uuid::Uuid, String, String)> = sqlx::query_as(
         r#"SELECT id, bucket, object_key FROM loot
            WHERE review_state = 'pending'
-             AND created_at < NOW() - make_interval(hours => $1)"#,
+             AND created_at < NOW() - make_interval(hours => $1)
+           LIMIT $2"#,
     )
     .bind(pending_hours)
+    .bind(RETENTION_BATCH_LIMIT)
     .fetch_all(&state.db)
     .await?;
     let mut pending_deleted = 0u64;
     for (id, bucket, object_key) in pending.iter() {
         delete_loot_objects(state, bucket, object_key).await;
-        let _ = sqlx::query("DELETE FROM loot WHERE id = $1 AND review_state = 'pending'")
+        if let Err(e) = sqlx::query("DELETE FROM loot WHERE id = $1 AND review_state = 'pending'")
             .bind(id)
             .execute(&state.db)
-            .await;
+            .await
+        {
+            warn!(loot_id = %id, "retention: pending row delete failed: {e}");
+            continue;
+        }
         pending_deleted += 1;
     }
 
     // 2) Soft-erase kept loot past policy; delete S3 bytes for each.
     let erased_rows: Vec<(String, String)> = sqlx::query_as(
-        r#"UPDATE loot
+        r#"WITH due AS (
+             SELECT id FROM loot
+             WHERE erased_at IS NULL
+               AND review_state = 'kept'
+               AND created_at < NOW() - make_interval(days => $1)
+             LIMIT $2
+           )
+           UPDATE loot
            SET erased_at = NOW()
-           WHERE erased_at IS NULL
-             AND review_state = 'kept'
-             AND created_at < NOW() - make_interval(days => $1)
+           WHERE id IN (SELECT id FROM due)
            RETURNING bucket, object_key"#,
     )
     .bind(loot_days)
+    .bind(RETENTION_BATCH_LIMIT)
     .fetch_all(&state.db)
     .await?;
     let loot_n = erased_rows.len() as u64;
