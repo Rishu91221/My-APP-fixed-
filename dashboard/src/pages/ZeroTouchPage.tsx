@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { RefreshCw, Smartphone } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
