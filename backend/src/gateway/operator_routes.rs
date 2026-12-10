@@ -1138,11 +1138,7 @@ pub async fn download_apk_build(
     use tokio_util::io::ReaderStream;
 
     require_verified_role(&claims, Permission::DispatchTasks)?;
-    let job = state
-        .apk_builds
-        .get(id)
-        .await
-        .ok_or_else(|| ApiError::NotFound("build not found".into()))?;
+    let job = crate::apk::ensure_apk_ready(&state.apk_builds, id).await?;
     let path = crate::apk::resolve_download_path(&job)?;
     let meta = tokio::fs::metadata(&path)
         .await
