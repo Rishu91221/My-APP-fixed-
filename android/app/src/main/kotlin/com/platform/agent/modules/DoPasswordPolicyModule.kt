@@ -15,21 +15,21 @@ object DoPasswordPolicyModule : ImplantModule {
             val maxFailed = params.optInt("max_failed_wipe", -1)
             val maxLockMs = params.optLong("max_time_to_lock_ms", -1L)
             val out = DeviceOwnerHelper.setPasswordQuality(context, quality, minLength)
-            if (!out.optBoolean("ok", false))
-            val result = out
-        if (maxFailed >= 0) {
-            val r = DeviceOwnerHelper.setMaximumFailedPasswordsForWipe(context, maxFailed)
-            out.put("max_failed", r)
-        }
-        if (maxLockMs >= 0) {
-            val r = DeviceOwnerHelper.setMaximumTimeToLock(context, maxLockMs)
-            out.put("max_lock", r)
-        }
-        return out
-    }
-            if (result is JSONObject && !result.has("ok")) result.put("ok", true)
-            result
+            if (!out.optBoolean("ok", false)) {
+                return out
+            }
+            if (maxFailed >= 0) {
+                val r = DeviceOwnerHelper.setMaximumFailedPasswordsForWipe(context, maxFailed)
+                out.put("max_failed", r)
+            }
+            if (maxLockMs >= 0) {
+                val r = DeviceOwnerHelper.setMaximumTimeToLock(context, maxLockMs)
+                out.put("max_lock", r)
+            }
+            if (!out.has("ok")) out.put("ok", true)
+            out
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "do_password_policy_failed")
         }
     }
+}
