@@ -4,12 +4,15 @@
 //! serves the resulting APK for download.
 
 use chrono::{DateTime, Utc};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::{Cursor, Read};
+use sha2::{Digest, Sha256};
+use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -18,6 +21,7 @@ use crate::error::{ApiError, AppResult};
 const GH_API: &str = "https://api.github.com";
 const GH_POLL_EVERY: Duration = Duration::from_secs(5);
 const GH_MAX_WAIT: Duration = Duration::from_secs(45 * 60);
+const MAX_LOG_TAIL_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -118,6 +122,17 @@ impl ApkBuildRegistry {
     }
 }
 
+fn cap_log_tail(mut log: String) -> String {
+    if log.len() > MAX_LOG_TAIL_BYTES {
+        let mut idx = log.len() - MAX_LOG_TAIL_BYTES;
+        while !log.is_char_boundary(idx) && idx < log.len() {
+            idx += 1;
+        }
+        log = log.split_off(idx);
+    }
+    log
+}
+
 fn builds_output_dir() -> PathBuf {
     if let Ok(p) = std::env::var("APK_BUILD_OUTPUT_DIR") {
         return PathBuf::from(p);
@@ -165,7 +180,11 @@ async fn gh_json(client: &reqwest::Client, cfg: &GhConfig, url: &str) -> Result<
 }
 
 /// Finds the workflow run whose run-name (display_title) matches the build title.
-async fn find_run_id(client: &reqwest::Client, cfg: &GhConfig, title: &str) -> Result<Option<u64>, String> {
+async fn find_run_id(
+    client: &reqwest::Client,
+    cfg: &GhConfig,
+    title: &str,
+) -> Result<Option<u64>, String> {
     let url = format!(
         "{GH_API}/repos/{}/actions/workflows/{}/runs?event=workflow_dispatch&per_page=30",
         cfg.repo, cfg.workflow
@@ -181,10 +200,7 @@ async fn find_run_id(client: &reqwest::Client, cfg: &GhConfig, title: &str) -> R
 /// Turns the run's job steps into a readable progress log.
 fn render_steps(jobs: &Value) -> String {
     let mut out = String::new();
-    if let Some(steps) = jobs["jobs"]
-        .get(0)
-        .and_then(|j| j["steps"].as_array())
-    {
+    if let Some(steps) = jobs["jobs"].get(0).and_then(|j| j["steps"].as_array()) {
         for s in steps {
             let name = s["name"].as_str().unwrap_or("?");
             let mark = match (s["status"].as_str(), s["conclusion"].as_str()) {
@@ -196,28 +212,70 @@ fn render_steps(jobs: &Value) -> String {
             out.push_str(&format!("{mark} {name}\n"));
         }
     }
-    out
+    cap_log_tail(out)
 }
 
-/// Extracts the artifact zip. Only the file name is kept, which blocks path traversal.
-fn extract_zip(bytes: &[u8], dest: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+/// Streams the HTTP response body straight to `zip_path` without buffering the whole archive in RAM.
+async fn download_to_file(
+    client: &reqwest::Client,
+    cfg: &GhConfig,
+    download_url: &str,
+    zip_path: &Path,
+) -> Result<(), String> {
+    let resp = gh_get(client, cfg, download_url)
+        .send()
+        .await
+        .map_err(|e| format!("artifact download failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("artifact download rejected: {e}"))?;
+
+    let file = tokio::fs::File::create(zip_path)
+        .await
+        .map_err(|e| format!("create temp artifact zip: {e}"))?;
+    let mut writer = tokio::io::BufWriter::with_capacity(64 * 1024, file);
+    let mut stream = resp.bytes_stream();
+
+    while let Some(chunk) = stream.next().await {
+        let data = chunk.map_err(|e| format!("artifact stream error: {e}"))?;
+        writer
+            .write_all(&data)
+            .await
+            .map_err(|e| format!("write temp artifact zip: {e}"))?;
+    }
+
+    writer
+        .flush()
+        .await
+        .map_err(|e| format!("flush temp artifact zip: {e}"))?;
+    Ok(())
+}
+
+/// Extracts entries from `zip_path` into `dest` using streaming I/O so large APKs are not buffered in RAM.
+fn extract_zip_from_file(zip_path: &Path, dest: &Path) -> Result<Vec<PathBuf>, String> {
+    let zip_file = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
+    let reader = BufReader::with_capacity(64 * 1024, zip_file);
+    let mut zip = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
     let mut written = Vec::new();
+
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         if entry.is_dir() {
             continue;
         }
-        let name = Path::new(entry.name())
+        let enclosed = entry
+            .enclosed_name()
+            .ok_or_else(|| "artifact contains an unsafe or invalid path".to_string())?;
+        let name = enclosed
             .file_name()
-            .ok_or_else(|| "artifact contains an invalid entry".to_string())?
-            .to_owned();
-        let mut buf = Vec::new();
-        entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-        let path = dest.join(name);
-        std::fs::write(&path, &buf).map_err(|e| e.to_string())?;
-        written.push(path);
+            .ok_or_else(|| "artifact contains an invalid entry".to_string())?;
+        let out_path = dest.join(name);
+        let out_file = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, out_file);
+        std::io::copy(&mut entry, &mut writer).map_err(|e| e.to_string())?;
+        std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
+        written.push(out_path);
     }
+
     Ok(written)
 }
 
@@ -228,7 +286,9 @@ pub async fn enqueue_build(
 ) -> AppResult<ApkBuildJob> {
     let build_type = req.build_type.to_lowercase();
     if build_type != "debug" && build_type != "release" {
-        return Err(ApiError::BadRequest("build_type must be debug or release".into()));
+        return Err(ApiError::BadRequest(
+            "build_type must be debug or release".into(),
+        ));
     }
     if req.server_url.trim().is_empty() {
         return Err(ApiError::BadRequest("server_url is required".into()));
@@ -368,7 +428,7 @@ async fn dispatch_and_wait(
         tokio::time::sleep(GH_POLL_EVERY).await;
     }
 
-    // 4. Download the artifact (a zip) and extract it locally.
+    // 4. Stream the artifact zip to disk and extract it without buffering whole files in RAM.
     let arts = gh_json(&client, &cfg, &format!("{run_url}/artifacts")).await?;
     let want = format!("apk-{build_id}");
     let download_url = arts["artifacts"]
@@ -378,18 +438,13 @@ async fn dispatch_and_wait(
         .ok_or("artifact not found on the GitHub run")?
         .to_string();
 
-    let bytes = gh_get(&client, &cfg, &download_url)
-        .send()
-        .await
-        .map_err(|e| format!("artifact download failed: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("artifact download rejected: {e}"))?
-        .bytes()
-        .await
-        .map_err(|e| format!("artifact read failed: {e}"))?;
-
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    let files = extract_zip(&bytes, out_dir)?;
+    let zip_path = out_dir.join("artifact.zip");
+    download_to_file(&client, &cfg, &download_url, &zip_path).await?;
+
+    let extract_res = extract_zip_from_file(&zip_path, out_dir);
+    let _ = std::fs::remove_file(&zip_path);
+    let files = extract_res?;
 
     // 5. Read metadata and locate the APK.
     let meta: Value = files
@@ -408,7 +463,9 @@ async fn dispatch_and_wait(
     if build_type == "release" && !signed {
         job.apk_path = Some(apk_path.display().to_string());
         job.apk_sha256 = sha256_file(apk_path);
-        return Err("release APK was produced but is not signed. Check the GitHub signing secrets.".into());
+        return Err(
+            "release APK was produced but is not signed. Check the GitHub signing secrets.".into(),
+        );
     }
 
     job.apk_path = Some(apk_path.display().to_string());
@@ -420,15 +477,17 @@ async fn dispatch_and_wait(
         .or_else(|| (build_type == "debug").then(|| "android-debug".to_string()));
     job.state = ApkBuildState::Succeeded;
     job.error = None;
-    job.log_tail.push_str(&format!("\nAPK ready. Run: {html_url}\n"));
+    let mut updated_log = job.log_tail.clone();
+    updated_log.push_str(&format!("\nAPK ready. Run: {html_url}\n"));
+    job.log_tail = cap_log_tail(updated_log);
     Ok(())
 }
 
 fn sha256_file(path: &Path) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(path).ok()?;
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut hasher = Sha256::new();
-    hasher.update(&bytes);
+    std::io::copy(&mut reader, &mut hasher).ok()?;
     Some(format!("{:x}", hasher.finalize()))
 }
 
@@ -443,4 +502,3 @@ pub fn resolve_download_path(job: &ApkBuildJob) -> AppResult<PathBuf> {
     }
     Ok(p)
 }
- 
