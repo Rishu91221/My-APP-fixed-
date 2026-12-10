@@ -30,6 +30,17 @@ object ProjectionGrant {
     fun resultCode(): Int = resultCode
     fun data(): Intent? = data
 
+    /** 
+     * Consumes the grant after it has been successfully used.
+     * Android tokens are single-use, so we must clear it to force a new prompt later.
+     */
+    fun consumeGrant() {
+        resultCode = Activity.RESULT_CANCELED
+        data = null
+        ScreenCaptureModule.setProjectionGrant(Activity.RESULT_CANCELED, null)
+        ScreenStreamModule.setProjectionGrant(Activity.RESULT_CANCELED, null)
+    }
+
     fun clear() {
         resultCode = Activity.RESULT_CANCELED
         data = null
