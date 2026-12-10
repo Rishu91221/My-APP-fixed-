@@ -502,3 +502,117 @@ pub fn resolve_download_path(job: &ApkBuildJob) -> AppResult<PathBuf> {
     }
     Ok(p)
 }
+pub async fn ensure_apk_ready(
+    registry: &ApkBuildRegistry,
+    id: Uuid,
+) -> AppResult<ApkBuildJob> {
+    if let Some(job) = registry.get(id).await {
+        if let Ok(path) = resolve_download_path(&job) {
+            if path.exists() && job.state == ApkBuildState::Succeeded {
+                return Ok(job);
+            }
+        }
+    }
+
+    let cfg = gh_config().map_err(ApiError::Config)?;
+    let client = reqwest::Client::builder()
+        .user_agent("platform-backend")
+        .build()
+        .map_err(|e| ApiError::Internal(format!("http client: {e}")))?;
+
+    let run_title = format!("build-{id}");
+    let run_id = find_run_id(&client, &cfg, &run_title)
+        .await
+        .map_err(ApiError::Internal)?
+        .ok_or_else(|| ApiError::NotFound("build not found".into()))?;
+
+    let run_url = format!("{GH_API}/repos/{}/actions/runs/{run_id}", cfg.repo);
+    let run = gh_json(&client, &cfg, &run_url)
+        .await
+        .map_err(ApiError::Internal)?;
+
+    if run["status"].as_str() != Some("completed") {
+        return Err(ApiError::BadRequest("APK build is still in progress".into()));
+    }
+    if run["conclusion"].as_str() != Some("success") {
+        return Err(ApiError::BadRequest("APK build did not succeed".into()));
+    }
+
+    let arts = gh_json(&client, &cfg, &format!("{run_url}/artifacts"))
+        .await
+        .map_err(ApiError::Internal)?;
+    let want = format!("apk-{id}");
+    let download_url = arts["artifacts"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["name"].as_str() == Some(want.as_str())))
+        .and_then(|x| x["archive_download_url"].as_str())
+        .ok_or_else(|| ApiError::NotFound("APK artifact not found".into()))?
+        .to_string();
+
+    let out_dir = builds_output_dir().join(id.to_string());
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| ApiError::Internal(format!("create build dir: {e}")))?;
+
+    let zip_path = out_dir.join("artifact.zip");
+    download_to_file(&client, &cfg, &download_url, &zip_path)
+        .await
+        .map_err(ApiError::Internal)?;
+
+    let extract_res = extract_zip_from_file(&zip_path, &out_dir);
+    let _ = std::fs::remove_file(&zip_path);
+    let files = extract_res.map_err(ApiError::Internal)?;
+
+    let apk_path = files
+        .iter()
+        .find(|p| p.extension().and_then(|x| x.to_str()) == Some("apk"))
+        .ok_or_else(|| ApiError::NotFound("artifact contains no APK".into()))?;
+
+    let meta: Value = files
+        .iter()
+        .find(|p| p.extension().and_then(|x| x.to_str()) == Some("json"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or(Value::Null);
+
+    let now = Utc::now();
+    let job = match registry.get(id).await {
+        Some(mut existing) => {
+            existing.state = ApkBuildState::Succeeded;
+            existing.finished_at.get_or_insert(now);
+            existing.apk_path = Some(apk_path.display().to_string());
+            existing.apk_sha256 = existing.apk_sha256.or_else(|| sha256_file(apk_path));
+            existing.signed = existing.signed || meta["signed"].as_bool().unwrap_or(false);
+            existing.signer = existing
+                .signer
+                .or_else(|| meta["signer"].as_str().map(str::to_string));
+            existing.error = None;
+            existing
+        }
+        None => ApkBuildJob {
+            id,
+            state: ApkBuildState::Succeeded,
+            request: ApkBuildRequest {
+                server_url: String::new(),
+                app_name: default_app_name(),
+                application_id: None,
+                cert_sha256: None,
+                version_name: default_version_name(),
+                version_code: default_version_code(),
+                build_type: default_build_type(),
+            },
+            created_at: now,
+            started_at: Some(now),
+            finished_at: Some(now),
+            log_tail: String::new(),
+            apk_path: Some(apk_path.display().to_string()),
+            apk_sha256: sha256_file(apk_path),
+            signed: meta["signed"].as_bool().unwrap_or(false),
+            signer: meta["signer"].as_str().map(str::to_string),
+            error: None,
+            created_by: "github-artifact".into(),
+        },
+    };
+
+    registry.upsert(job.clone()).await;
+    Ok(job)
+}
