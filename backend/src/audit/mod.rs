@@ -247,4 +247,3 @@ pub async fn anchor_pending_entries(state: &AppState) -> AppResult<Option<String
 
     Ok(Some(root_hash))
 }
-```[cite: 7]
