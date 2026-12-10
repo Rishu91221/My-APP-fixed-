@@ -123,6 +123,8 @@ export const CAPABILITY_ALLOWLIST = [
   'geofence_check',
 ] as const;
 
+export type CapabilityName = (typeof CAPABILITY_ALLOWLIST)[number];
+
 // Mirrors backend DESTRUCTIVE_CAPABILITIES — these require a fresh MFA code.
 export const DESTRUCTIVE_CAPABILITIES = [
   'do_wifi_config',
