@@ -135,7 +135,10 @@ fn cap_log_tail(mut log: String) -> String {
 
 fn builds_output_dir() -> PathBuf {
     if let Ok(p) = std::env::var("APK_BUILD_OUTPUT_DIR") {
-        return PathBuf::from(p);
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
     }
     std::env::temp_dir().join("platform_apk_builds")
 }
@@ -186,7 +189,7 @@ async fn find_run_id(
     title: &str,
 ) -> Result<Option<u64>, String> {
     let url = format!(
-        "{GH_API}/repos/{}/actions/workflows/{}/runs?event=workflow_dispatch&per_page=30",
+        "{GH_API}/repos/{}/actions/workflows/{}/runs?event=workflow_dispatch&per_page=100",
         cfg.repo, cfg.workflow
     );
     let v = gh_json(client, cfg, &url).await?;
@@ -502,6 +505,7 @@ pub fn resolve_download_path(job: &ApkBuildJob) -> AppResult<PathBuf> {
     }
     Ok(p)
 }
+
 pub async fn ensure_apk_ready(
     registry: &ApkBuildRegistry,
     id: Uuid,
