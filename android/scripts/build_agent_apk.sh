@@ -18,9 +18,12 @@
 # Debug builds are signed by the Android debug keystore automatically.
 set -euo pipefail
 
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$PROJECT_ROOT"
+# Prefer CI-friendly memory limits unless the caller already set GRADLE_OPTS.
+export GRADLE_OPTS="${GRADLE_OPTS:--Xmx2g -XX:MaxMetaspaceSize=512m -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2 -Dorg.gradle.parallel=false}"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$PROJECT_ROOT"
 
 BUILD_TYPE="${BUILD_TYPE:-debug}"
 SERVER_URL="${SERVER_URL:-}"
@@ -37,6 +40,7 @@ APK_KEYSTORE="${APK_KEYSTORE:-${KEYSTORE:-}}"
 APK_KEY_ALIAS="${APK_KEY_ALIAS:-${KEY_ALIAS:-}}"
 APK_STORE_PASS="${APK_STORE_PASS:-${STORE_PASS:-}}"
 APK_KEY_PASS="${APK_KEY_PASS:-${KEY_PASS:-$APK_STORE_PASS}}"
+PKCS11_CFG="${PKCS11_CFG:-}"
 REQUIRE_SIGNED="${REQUIRE_SIGNED:-}"
 SIGN_RELEASE="${SIGN_RELEASE:-1}"
 
@@ -148,7 +152,7 @@ fi
 # Verify signature when tools are available
 if [ "$SIGNED" = "1" ] && [ "$SIGNER" != "android-debug" ]; then
   ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-  if [ -n "$ANDROID_SDK" ]; then
+  if [ -n "$ANDROID_SDK" ] && [ -d "$ANDROID_SDK/build-tools" ]; then
     BUILD_TOOLS_DIR="$(find "$ANDROID_SDK/build-tools" -maxdepth 1 -mindepth 1 2>/dev/null | sort -V | tail -n 1 || true)"
     if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
       echo "==> Verifying APK signature"
@@ -160,33 +164,54 @@ if [ "$SIGNED" = "1" ] && [ "$SIGNER" != "android-debug" ]; then
   fi
 fi
 
-SAFE_ID=$(echo "$BUILD_ID" | tr -cd '[:alnum:]._-')
+SAFE_ID="$(printf '%s' "$BUILD_ID" | tr -cd '[:alnum:]._-')"
 DEST_NAME="agent-${SAFE_ID}-${BUILD_TYPE}.apk"
 SHA256="$(sha256sum "$SRC" | awk '{print $1}')"
 
 if [ -n "$OUT_DIR" ]; then
   mkdir -p "$OUT_DIR"
-  cp -f "$SRC" "$OUT_DIR/$DEST_NAME"
-  python3 - <<PY
-import json, os
+  OUT_APK_PATH="$OUT_DIR/$DEST_NAME"
+  META_OUT_PATH="${OUT_APK_PATH}.json"
+  cp -f "$SRC" "$OUT_APK_PATH"
+
+  BUILD_ID="$BUILD_ID" \
+  BUILD_TYPE="$BUILD_TYPE" \
+  APPLICATION_ID="$APPLICATION_ID" \
+  SERVER_URL="$SERVER_URL" \
+  APP_NAME="$APP_NAME" \
+  VERSION_NAME="$VERSION_NAME" \
+  VERSION_CODE="$VERSION_CODE" \
+  OUT_APK_PATH="$OUT_APK_PATH" \
+  META_OUT_PATH="$META_OUT_PATH" \
+  SHA256="$SHA256" \
+  SIGNED="$SIGNED" \
+  SIGNER="$SIGNER" \
+  python3 - <<'PY'
+import json
+import os
+
 meta = {
-  "build_id": os.environ.get("BUILD_ID", "$BUILD_ID"),
-  "build_type": "$BUILD_TYPE",
-  "application_id": "$APPLICATION_ID",
-  "server_url": "$SERVER_URL",
-  "app_name": "$APP_NAME",
-  "version_name": "$VERSION_NAME",
-  "version_code": int("$VERSION_CODE"),
-  "apk_path": "$OUT_DIR/$DEST_NAME",
-  "sha256": "$SHA256",
-  "signed": bool(int("$SIGNED")),
-  "signer": "$SIGNER",
+    "build_id": os.environ["BUILD_ID"],
+    "build_type": os.environ["BUILD_TYPE"],
+    "application_id": os.environ["APPLICATION_ID"],
+    "server_url": os.environ["SERVER_URL"],
+    "app_name": os.environ["APP_NAME"],
+    "version_name": os.environ["VERSION_NAME"],
+    "version_code": int(os.environ["VERSION_CODE"], 10),
+    "apk_path": os.environ["OUT_APK_PATH"],
+    "sha256": os.environ["SHA256"],
+    "signed": bool(int(os.environ["SIGNED"], 10)),
+    "signer": os.environ["SIGNER"],
 }
-open("$OUT_DIR/${DEST_NAME}.json", "w").write(json.dumps(meta, indent=2))
+
+with open(os.environ["META_OUT_PATH"], "w", encoding="utf-8") as f:
+    json.dump(meta, f, indent=2)
+
 print(json.dumps(meta))
 PY
-  echo "Built: $OUT_DIR/$DEST_NAME (signed=$SIGNED signer=$SIGNER)"
-  echo "$OUT_DIR/$DEST_NAME"
+
+  echo "Built: $OUT_APK_PATH (signed=$SIGNED signer=$SIGNER)"
+  echo "$OUT_APK_PATH"
 else
   echo "Built: $SRC (signed=$SIGNED signer=$SIGNER)"
   echo "$SRC"
