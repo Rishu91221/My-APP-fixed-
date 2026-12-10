@@ -33,9 +33,7 @@ object RootBridge {
         "stat ",
     )
 
-    private val FORBIDDEN_CHARS = setOf(';', '&', '|', '`', '$', '(', ')', '<', '>', '
-', '
-', '	')
+    private val FORBIDDEN_CHARS = setOf(';', '&', '|', '`', '$', '(', ')', '<', '>', '\n', '\r', '\t')
 
     fun isCommandAllowed(cmd: String): Boolean {
         val c = cmd.trim()
