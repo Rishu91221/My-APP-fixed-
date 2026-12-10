@@ -12,10 +12,10 @@ object DoHardenModule : ImplantModule {
         return try {
             val profile = params.optString("profile", "enterprise").ifBlank { "enterprise" }
             val result = DeviceOwnerHelper.applyHardeningProfile(context, profile)
-    }
-            if (result is JSONObject && !result.has("ok")) result.put("ok", true)
+            if (!result.has("ok")) result.put("ok", true)
             result
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "do_harden_failed")
         }
     }
+}
