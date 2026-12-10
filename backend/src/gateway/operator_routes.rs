@@ -1034,10 +1034,19 @@ pub async fn download_apk_build(
         .map_err(|e| ApiError::Internal(format!("open apk: {e}")))?;
     let stream = ReaderStream::new(file);
     let body = Body::from_stream(stream);
-    let filename = path
+    let raw_filename = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("agent.apk");
+    let safe_filename: String = raw_filename
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    let filename = if safe_filename.is_empty() {
+        "agent.apk"
+    } else {
+        safe_filename.as_str()
+    };
     let mut res = body.into_response();
     *res.status_mut() = StatusCode::OK;
     res.headers_mut().insert(
@@ -1051,8 +1060,8 @@ pub async fn download_apk_build(
     );
     res.headers_mut().insert(
         header::CONTENT_DISPOSITION,
-        header::HeaderValue::from_str(&format!("attachment; filename="{filename}\""))
-            .unwrap_or_else(|_| header::HeaderValue::from_static("attachment; filename="agent.apk"")),
+        header::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+            .unwrap_or_else(|_| header::HeaderValue::from_static("attachment; filename=\"agent.apk\"")),
     );
     res.headers_mut().insert(
         header::CACHE_CONTROL,
@@ -1060,7 +1069,6 @@ pub async fn download_apk_build(
     );
     Ok(res)
 }
-
 
 async fn authorized_mdm_org(
     state: &AppState,
@@ -1444,3 +1452,6 @@ pub async fn zerotouch_status(
         .ok_or_else(|| ApiError::BadRequest("org_id required".into()))?;
     Ok(Json(crate::zerotouch::status(&state.db, org).await?))
 }
+```[cite: 9]
+
+Save this over `backend/src/gateway/operator_routes.rs` and run your Docker build again[cite: 9].
