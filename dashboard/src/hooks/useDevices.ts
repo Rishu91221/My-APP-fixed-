@@ -9,12 +9,31 @@ import type { EnrollRequest, RevokeDeviceRequest } from '@/types/device';
 
 export const DEVICES_QUERY_KEY = ['devices'] as const;
 
+function getHttpStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const anyErr = err as {
+    status?: number;
+    response?: { status?: number };
+    cause?: { status?: number };
+  };
+  return anyErr.response?.status ?? anyErr.status ?? anyErr.cause?.status;
+}
+
+function shouldRetryQuery(failureCount: number, error: unknown): boolean {
+  const status = getHttpStatus(error);
+  if (status === 400 || status === 401 || status === 403 || status === 404) {
+    return false;
+  }
+  return failureCount < 2;
+}
+
 export function useDevices(params?: DeviceListParams) {
   const setDevices = useDeviceStore((s) => s.setDevices);
   const query = useQuery({
     queryKey: [...DEVICES_QUERY_KEY, params ?? {}],
     queryFn: () => deviceApi.list(params),
-    refetchInterval: 15_000,
+    refetchInterval: (q) => (q.state.error ? false : 15_000),
+    retry: shouldRetryQuery,
   });
 
   useEffect(() => {
@@ -31,8 +50,10 @@ export function useDevice(id: string) {
   const query = useQuery({
     queryKey: [...DEVICES_QUERY_KEY, id],
     queryFn: () => deviceApi.getById(id),
-    enabled: Boolean(id),
-    refetchInterval: 10_000,
+    enabled: Boolean(id.trim()),
+    // Pause automatic polling once a query errors (such as 404) so the console isn't spammed
+    refetchInterval: (q) => (q.state.error ? false : 10_000),
+    retry: shouldRetryQuery,
   });
 
   useEffect(() => {
