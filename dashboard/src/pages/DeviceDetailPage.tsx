@@ -253,7 +253,7 @@ export function DeviceDetailPage() {
     setActionError(null);
     try {
       if (id) setChannelActive(id, channel, true);
-      await runCapability(CHANNEL_TO_CAPABILITY[channel], { action: 'start' });
+      await runCapability(CHANNEL_TO_CAPABILITY[channel], { start: true });
       setActiveChannel(channel);
       setTab('live');
     } catch (err) {
@@ -267,7 +267,13 @@ export function DeviceDetailPage() {
     setStreamBusy(true);
     try {
       if (id) setChannelActive(id, channel, false);
-      await runCapability(CHANNEL_TO_CAPABILITY[channel], { action: 'stop' });
+      // Clear the last frame so the UI goes back to "Start stream to view frames"
+      setLastStillFrameByChannel((prev) => {
+        const copy = { ...prev };
+        delete copy[channel as 'camera' | 'screen'];
+        return copy;
+      });
+      await runCapability(CHANNEL_TO_CAPABILITY[channel], { start: false });
     } catch (err) {
       setActionError(getErrorMessage(err, 'Failed to stop stream'));
     } finally {
