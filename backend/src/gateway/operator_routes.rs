@@ -1452,6 +1452,4 @@ pub async fn zerotouch_status(
         .ok_or_else(|| ApiError::BadRequest("org_id required".into()))?;
     Ok(Json(crate::zerotouch::status(&state.db, org).await?))
 }
-```[cite: 9]
 
-Save this over `backend/src/gateway/operator_routes.rs` and run your Docker build again[cite: 9].
