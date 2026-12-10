@@ -11,7 +11,6 @@ use crate::artifact::s3;
 use crate::audit;
 use crate::auth::device_auth::verify_device_request;
 use crate::crypto::ratchet::RatchetMessage;
-use sha2::Digest as _;
 use crate::device::handshake as dev_handshake;
 use crate::device::session as dev_session;
 use crate::error::{ApiError, AppResult};
@@ -20,7 +19,19 @@ use crate::state::AppState;
 use crate::task::composer;
 use crate::task::lease;
 use crate::task::results;
+use sha2::Digest as _;
 
+async fn ensure_device_not_revoked(pool: &sqlx::PgPool, device_id: Uuid) -> AppResult<()> {
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM devices WHERE id = $1")
+        .bind(device_id)
+        .fetch_optional(pool)
+        .await?;
+    match status.as_deref() {
+        None => Err(ApiError::NotFound("unknown device".into())),
+        Some("revoked") => Err(ApiError::Forbidden("device is revoked".into())),
+        Some(_) => Ok(()),
+    }
+}
 
 async fn record_mdm_policy_ack(
     pool: &sqlx::PgPool,
@@ -31,15 +42,23 @@ async fn record_mdm_policy_ack(
         return Ok(());
     }
     let payload = result.get("result").unwrap_or(&serde_json::Value::Null);
-    let assignment_id = payload.get("assignment_id").and_then(|v| v.as_str())
+    let assignment_id = payload
+        .get("assignment_id")
+        .and_then(|v| v.as_str())
         .and_then(|v| Uuid::parse_str(v).ok())
         .ok_or_else(|| ApiError::BadRequest("MDM acknowledgement missing valid assignment_id".into()))?;
-    let policy_id = payload.get("policy_id").and_then(|v| v.as_str())
+    let policy_id = payload
+        .get("policy_id")
+        .and_then(|v| v.as_str())
         .and_then(|v| Uuid::parse_str(v).ok())
         .ok_or_else(|| ApiError::BadRequest("MDM acknowledgement missing valid policy_id".into()))?;
-    let version = payload.get("version").and_then(|v| v.as_i64())
+    let version = payload
+        .get("version")
+        .and_then(|v| v.as_i64())
         .ok_or_else(|| ApiError::BadRequest("MDM acknowledgement missing valid version".into()))?;
-    let body_sha256 = payload.get("body_sha256").and_then(|v| v.as_str())
+    let body_sha256 = payload
+        .get("body_sha256")
+        .and_then(|v| v.as_str())
         .ok_or_else(|| ApiError::BadRequest("MDM acknowledgement missing body_sha256".into()))?;
     let applied = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
         && payload.get("status").and_then(|v| v.as_str()) == Some("applied");
@@ -57,17 +76,19 @@ async fn record_mdm_policy_ack(
              AND a.revoked_at IS NULL AND p.id = a.policy_id
              AND p.id = $3 AND p.version = $4 AND p.body_sha256 = $5"#,
     )
-        .bind(assignment_id)
-        .bind(device_id)
-        .bind(policy_id)
-        .bind(version)
-        .bind(body_sha256)
-        .bind(applied)
-        .bind(error)
-        .execute(pool)
-        .await?;
+    .bind(assignment_id)
+    .bind(device_id)
+    .bind(policy_id)
+    .bind(version)
+    .bind(body_sha256)
+    .bind(applied)
+    .bind(error)
+    .execute(pool)
+    .await?;
     if updated.rows_affected() == 0 {
-        return Err(ApiError::Forbidden("MDM policy acknowledgement does not match an active assignment for this device".into()));
+        return Err(ApiError::Forbidden(
+            "MDM policy acknowledgement does not match an active assignment for this device".into(),
+        ));
     }
     Ok(())
 }
@@ -126,8 +147,16 @@ pub async fn handshake_endpoint(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Json<dev_handshake::HandshakeResponse>> {
-    let verified = verify_device_request(&state, &headers, method.as_str(), uri.path(), &body).await?;
-    check_sliding_window_rate_limit(&state, &format!("dev:handshake:{}", verified.device_id), 30, 60).await?;
+    let verified =
+        verify_device_request(&state, &headers, method.as_str(), uri.path(), &body).await?;
+    check_sliding_window_rate_limit(
+        &state,
+        &format!("dev:handshake:{}", verified.device_id),
+        30,
+        60,
+    )
+    .await?;
+    ensure_device_not_revoked(&state.db, verified.device_id).await?;
 
     let req: dev_handshake::HandshakeRequest = serde_json::from_slice(&body)
         .map_err(|e| ApiError::BadRequest(format!("invalid handshake json: {e}")))?;
@@ -143,19 +172,38 @@ pub async fn attestation_endpoint(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Json<serde_json::Value>> {
-    let verified = verify_device_request(&state, &headers, method.as_str(), uri.path(), &body).await?;
-    check_sliding_window_rate_limit(&state, &format!("dev:attest:{}", verified.device_id), 20, 60).await?;
+    let verified =
+        verify_device_request(&state, &headers, method.as_str(), uri.path(), &body).await?;
+    check_sliding_window_rate_limit(&state, &format!("dev:attest:{}", verified.device_id), 20, 60)
+        .await?;
+    ensure_device_not_revoked(&state.db, verified.device_id).await?;
 
     let report: serde_json::Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     let rooted = report.get("rooted").and_then(|v| v.as_bool()).unwrap_or(false);
-    let emulator = report.get("emulator").and_then(|v| v.as_bool()).unwrap_or(false);
-    let debugger = report.get("debugger").and_then(|v| v.as_bool()).unwrap_or(false);
-    let signature_ok = report.get("signature_ok").and_then(|v| v.as_bool()).unwrap_or(true);
-    let play_token = report.get("play_integrity_token").and_then(|v| v.as_str()).unwrap_or("");
+    let emulator = report
+        .get("emulator")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let debugger = report
+        .get("debugger")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let signature_ok = report
+        .get("signature_ok")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let play_token = report
+        .get("play_integrity_token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
 
     let compromised = rooted || emulator || debugger || !signature_ok;
     let play_required = std::env::var("PLAY_INTEGRITY_ENABLED").ok().as_deref() == Some("1");
-    let play_ok = if play_required { !play_token.is_empty() } else { true };
+    let play_ok = if play_required {
+        !play_token.is_empty()
+    } else {
+        true
+    };
 
     let attested = !compromised && play_ok;
     let _ = audit::record_event(
@@ -194,13 +242,18 @@ pub async fn poll_endpoint(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Json<PollResponse>> {
-    let verified = verify_device_request(&state, &headers, method.as_str(), uri.path(), &body).await?;
-    check_sliding_window_rate_limit(&state, &format!("dev:poll:{}", verified.device_id), 90, 60).await?;
+    let verified =
+        verify_device_request(&state, &headers, method.as_str(), uri.path(), &body).await?;
+    check_sliding_window_rate_limit(&state, &format!("dev:poll:{}", verified.device_id), 90, 60)
+        .await?;
+    ensure_device_not_revoked(&state.db, verified.device_id).await?;
 
     let req: PollRequest = serde_json::from_slice(&body)
         .map_err(|e| ApiError::BadRequest(format!("invalid poll json: {e}")))?;
     if req.device_id != verified.device_id {
-        return Err(ApiError::Forbidden("device_id mismatch with authenticated header".into()));
+        return Err(ApiError::Forbidden(
+            "device_id mismatch with authenticated header".into(),
+        ));
     }
 
     let ratchet_lock = dev_session::ratchet_lock(verified.device_id);
@@ -210,7 +263,9 @@ pub async fn poll_endpoint(
     for msg in req.queued_results.iter() {
         let plain = ratchet
             .decrypt(msg, verified.device_id.as_bytes())
-            .map_err(|_| ApiError::Unauthorized("queued result failed to decrypt; re-handshake".into()))?;
+            .map_err(|_| {
+                ApiError::Unauthorized("queued result failed to decrypt; re-handshake".into())
+            })?;
         let result: serde_json::Value = serde_json::from_slice(&plain)
             .map_err(|_| ApiError::BadRequest("decrypted queued result is not json".into()))?;
         decoded.push(result);
@@ -219,7 +274,13 @@ pub async fn poll_endpoint(
         dev_session::save_ratchet_cached(&state, verified.device_id, &ratchet).await?;
     }
     for result in decoded.iter() {
-        results::apply_device_result(&state.db, &state.config.master_key, verified.device_id, result).await?;
+        results::apply_device_result(
+            &state.db,
+            &state.config.master_key,
+            verified.device_id,
+            result,
+        )
+        .await?;
         record_mdm_policy_ack(&state.db, verified.device_id, result).await?;
     }
 
@@ -232,13 +293,20 @@ pub async fn poll_endpoint(
 
     let limit = req.max_commands.unwrap_or(5).clamp(1, 25);
     let leased_tasks = lease::lease_queued_tasks(
-        &state.db, verified.device_id, limit, state.config.task_lease_sec as i64,
-    ).await?;
+        &state.db,
+        verified.device_id,
+        limit,
+        state.config.task_lease_sec as i64,
+    )
+    .await?;
 
     let mut encrypted_commands = Vec::with_capacity(leased_tasks.len());
     for task in leased_tasks {
         let envelope = composer::build_command_envelope(
-            task.id, &task.capability, task.priority, task.payload_json,
+            task.id,
+            &task.capability,
+            task.priority,
+            task.payload_json,
         );
         let env_bytes = serde_json::to_vec(&envelope)
             .map_err(|e| ApiError::Internal(format!("envelope serialize error: {e}")))?;
@@ -247,7 +315,9 @@ pub async fn poll_endpoint(
     }
     dev_session::save_ratchet_cached(&state, verified.device_id, &ratchet).await?;
 
-    Ok(Json(PollResponse { commands: encrypted_commands }))
+    Ok(Json(PollResponse {
+        commands: encrypted_commands,
+    }))
 }
 
 pub async fn telemetry_endpoint(
@@ -257,19 +327,30 @@ pub async fn telemetry_endpoint(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<axum::http::StatusCode> {
-    let verified = verify_device_request(&state, &headers, method.as_str(), uri.path(), &body).await?;
-    check_sliding_window_rate_limit(&state, &format!("dev:telemetry:{}", verified.device_id), 120, 60).await?;
+    let verified =
+        verify_device_request(&state, &headers, method.as_str(), uri.path(), &body).await?;
+    check_sliding_window_rate_limit(
+        &state,
+        &format!("dev:telemetry:{}", verified.device_id),
+        120,
+        60,
+    )
+    .await?;
+    ensure_device_not_revoked(&state.db, verified.device_id).await?;
 
     let req: TelemetryRequest = serde_json::from_slice(&body)
         .map_err(|e| ApiError::BadRequest(format!("invalid telemetry json: {e}")))?;
 
-    let owned: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tasks WHERE id = $1 AND device_id = $2)")
-        .bind(req.task_id)
-        .bind(verified.device_id)
-        .fetch_one(&state.db)
-        .await?;
+    let owned: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tasks WHERE id = $1 AND device_id = $2)")
+            .bind(req.task_id)
+            .bind(verified.device_id)
+            .fetch_one(&state.db)
+            .await?;
     if !owned {
-        return Err(ApiError::Forbidden("task does not belong to this device".into()));
+        return Err(ApiError::Forbidden(
+            "task does not belong to this device".into(),
+        ));
     }
 
     let ratchet_lock = dev_session::ratchet_lock(verified.device_id);
@@ -281,12 +362,22 @@ pub async fn telemetry_endpoint(
     let result: serde_json::Value = serde_json::from_slice(&plain)
         .map_err(|_| ApiError::BadRequest("decrypted telemetry is not json".into()))?;
     let inner_task = result
-        .get("task_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok());
+        .get("task_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok());
     if inner_task != Some(req.task_id) {
-        return Err(ApiError::BadRequest("task_id does not match the encrypted result".into()));
+        return Err(ApiError::BadRequest(
+            "task_id does not match the encrypted result".into(),
+        ));
     }
 
-    results::apply_device_result(&state.db, &state.config.master_key, verified.device_id, &result).await?;
+    results::apply_device_result(
+        &state.db,
+        &state.config.master_key,
+        verified.device_id,
+        &result,
+    )
+    .await?;
     record_mdm_policy_ack(&state.db, verified.device_id, &result).await?;
     Ok(axum::http::StatusCode::OK)
 }
@@ -298,24 +389,44 @@ pub async fn upload_chunk_endpoint(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Json<serde_json::Value>> {
-    let verified = verify_device_request(&state, &headers, method.as_str(), uri.path(), &body).await?;
-    check_sliding_window_rate_limit(&state, &format!("dev:upload:{}", verified.device_id), 180, 60).await?;
+    let verified =
+        verify_device_request(&state, &headers, method.as_str(), uri.path(), &body).await?;
+    check_sliding_window_rate_limit(
+        &state,
+        &format!("dev:upload:{}", verified.device_id),
+        180,
+        60,
+    )
+    .await?;
+    ensure_device_not_revoked(&state.db, verified.device_id).await?;
 
     let req: UploadChunkRequest = serde_json::from_slice(&body)
         .map_err(|e| ApiError::BadRequest(format!("invalid upload json: {e}")))?;
 
     if req.total_chunks == 0 || req.total_chunks > 100_000 || req.chunk_index >= req.total_chunks {
-        return Err(ApiError::BadRequest("chunk_index out of range for total_chunks".into()));
+        return Err(ApiError::BadRequest(
+            "chunk_index out of range for total_chunks".into(),
+        ));
     }
     if let Some(sha) = &req.file_sha256 {
         if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(ApiError::BadRequest("file_sha256 must be 64 hex characters".into()));
+            return Err(ApiError::BadRequest(
+                "file_sha256 must be 64 hex characters".into(),
+            ));
         }
     }
     if matches!(req.total_bytes, Some(n) if n < 0) {
-        return Err(ApiError::BadRequest("total_bytes must be non-negative".into()));
+        return Err(ApiError::BadRequest(
+            "total_bytes must be non-negative".into(),
+        ));
     }
-    if req.kind.is_empty() || req.kind.len() > 32 || !req.kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+    if req.kind.is_empty()
+        || req.kind.len() > 32
+        || !req
+            .kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'_')
+    {
         return Err(ApiError::BadRequest("invalid upload kind".into()));
     }
 
@@ -335,14 +446,21 @@ pub async fn upload_chunk_endpoint(
     check_sliding_window_rate_limit(
         &state,
         &format!("dev:upload:{}:{}", verified.device_id, transfer_id),
-        240, 60,
-    ).await?;
+        240,
+        60,
+    )
+    .await?;
     let dev = verified.device_id;
     let base_key = format!("devices/{}/{}/{}", dev, req.kind, group_id);
     let chunk_key = format!("{}/{}_of_{}", base_key, req.chunk_index, req.total_chunks);
     s3::put_encrypted_artifact(
-        &state.s3, &state.config.s3_bucket, &chunk_key, &state.config.master_key, &raw_bytes,
-    ).await?;
+        &state.s3,
+        &state.config.s3_bucket,
+        &chunk_key,
+        &state.config.master_key,
+        &raw_bytes,
+    )
+    .await?;
 
     let mut redis_conn = state.redis.clone();
     let total_key = format!("upload:{}:{}:total", dev, group_id);
@@ -350,29 +468,57 @@ pub async fn upload_chunk_endpoint(
     let done_key = format!("upload:{}:{}:done", dev, group_id);
 
     let created: Option<String> = redis::cmd("SET")
-        .arg(&total_key).arg(req.total_chunks).arg("NX").arg("EX").arg(UPLOAD_TTL_SEC)
-        .query_async(&mut redis_conn).await?;
+        .arg(&total_key)
+        .arg(req.total_chunks)
+        .arg("NX")
+        .arg("EX")
+        .arg(UPLOAD_TTL_SEC)
+        .query_async(&mut redis_conn)
+        .await?;
     let is_new = created.is_some();
-    let stored_total: String = redis::cmd("GET").arg(&total_key).query_async(&mut redis_conn).await?;
+    let stored_total: String = redis::cmd("GET")
+        .arg(&total_key)
+        .query_async(&mut redis_conn)
+        .await?;
     if stored_total != req.total_chunks.to_string() {
-        return Err(ApiError::BadRequest("total_chunks conflicts with transfer".into()));
+        return Err(ApiError::BadRequest(
+            "total_chunks conflicts with transfer".into(),
+        ));
     }
 
-    let set_exists: i64 = redis::cmd("EXISTS").arg(&set_key).query_async(&mut redis_conn).await?;
+    let set_exists: i64 = redis::cmd("EXISTS")
+        .arg(&set_key)
+        .query_async(&mut redis_conn)
+        .await?;
     if !is_new && set_exists == 0 {
         for idx in 0..req.total_chunks {
             let key = format!("{}/{}_of_{}", base_key, idx, req.total_chunks);
             if s3::object_exists(&state.s3, &state.config.s3_bucket, &key).await? {
-                let _: i64 = redis::cmd("SADD").arg(&set_key).arg(idx).query_async(&mut redis_conn).await?;
+                let _: i64 = redis::cmd("SADD")
+                    .arg(&set_key)
+                    .arg(idx)
+                    .query_async(&mut redis_conn)
+                    .await?;
             }
         }
     }
 
-    let _: i64 = redis::cmd("SADD").arg(&set_key).arg(req.chunk_index).query_async(&mut redis_conn).await?;
+    let _: i64 = redis::cmd("SADD")
+        .arg(&set_key)
+        .arg(req.chunk_index)
+        .query_async(&mut redis_conn)
+        .await?;
     for k in [&total_key, &set_key] {
-        let _: i64 = redis::cmd("EXPIRE").arg(k).arg(UPLOAD_TTL_SEC).query_async(&mut redis_conn).await?;
+        let _: i64 = redis::cmd("EXPIRE")
+            .arg(k)
+            .arg(UPLOAD_TTL_SEC)
+            .query_async(&mut redis_conn)
+            .await?;
     }
-    let received: i64 = redis::cmd("SCARD").arg(&set_key).query_async(&mut redis_conn).await?;
+    let received: i64 = redis::cmd("SCARD")
+        .arg(&set_key)
+        .query_async(&mut redis_conn)
+        .await?;
     if received < req.total_chunks as i64 {
         return Ok(Json(json!({
             "ok": true, "complete": false, "received": received, "total_chunks": req.total_chunks
@@ -380,36 +526,62 @@ pub async fn upload_chunk_endpoint(
     }
 
     let claimed: Option<String> = redis::cmd("SET")
-        .arg(&done_key).arg("1").arg("NX").arg("EX").arg(UPLOAD_CLAIM_TTL_SEC)
-        .query_async(&mut redis_conn).await?;
+        .arg(&done_key)
+        .arg("1")
+        .arg("NX")
+        .arg("EX")
+        .arg(UPLOAD_CLAIM_TTL_SEC)
+        .query_async(&mut redis_conn)
+        .await?;
     if claimed.is_none() {
-        return Ok(Json(json!({ "ok": true, "complete": false, "assembling": true })));
+        return Ok(Json(
+            json!({ "ok": true, "complete": false, "assembling": true }),
+        ));
     }
 
     let manifest_key = format!("{}/manifest", base_key);
-    let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM loot WHERE object_key = $1")
-        .bind(&manifest_key)
-        .fetch_optional(&state.db)
-        .await?;
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM loot WHERE object_key = $1")
+            .bind(&manifest_key)
+            .fetch_optional(&state.db)
+            .await?;
     if let Some(existing_id) = existing {
-        let _: i64 = redis::cmd("DEL").arg(&set_key).arg(&total_key).arg(&done_key).query_async(&mut redis_conn).await?;
-        return Ok(Json(json!({ "ok": true, "complete": true, "artifact_id": existing_id })));
+        let _: i64 = redis::cmd("DEL")
+            .arg(&set_key)
+            .arg(&total_key)
+            .arg(&done_key)
+            .query_async(&mut redis_conn)
+            .await?;
+        return Ok(Json(
+            json!({ "ok": true, "complete": true, "artifact_id": existing_id }),
+        ));
     }
 
-    let (sha_hex, size, wrapped_dek) = match assemble_transfer(&state, &base_key, req.total_chunks).await {
-        Ok(v) => v,
-        Err(e) => {
-            let _: i64 = redis::cmd("DEL").arg(&done_key).query_async(&mut redis_conn).await.unwrap_or(0);
-            return Err(e);
-        }
-    };
+    let (sha_hex, size, wrapped_dek) =
+        match assemble_transfer(&state, &base_key, req.total_chunks).await {
+            Ok(v) => v,
+            Err(e) => {
+                let _: i64 = redis::cmd("DEL")
+                    .arg(&done_key)
+                    .query_async(&mut redis_conn)
+                    .await
+                    .unwrap_or(0);
+                return Err(e);
+            }
+        };
     if let Some(declared) = &req.file_sha256 {
         let size_ok = req.total_bytes.map_or(true, |n| n == size);
         if !declared.eq_ignore_ascii_case(&sha_hex) || !size_ok {
             let _: i64 = redis::cmd("DEL")
-                .arg(&set_key).arg(&total_key).arg(&done_key)
-                .query_async(&mut redis_conn).await.unwrap_or(0);
-            return Err(ApiError::BadRequest("uploaded chunks do not match declared file hash or size".into()));
+                .arg(&set_key)
+                .arg(&total_key)
+                .arg(&done_key)
+                .query_async(&mut redis_conn)
+                .await
+                .unwrap_or(0);
+            return Err(ApiError::BadRequest(
+                "uploaded chunks do not match declared file hash or size".into(),
+            ));
         }
     }
 
@@ -434,7 +606,12 @@ pub async fn upload_chunk_endpoint(
     .execute(&state.db)
     .await?;
 
-    let _: i64 = redis::cmd("DEL").arg(&set_key).arg(&total_key).arg(&done_key).query_async(&mut redis_conn).await?;
+    let _: i64 = redis::cmd("DEL")
+        .arg(&set_key)
+        .arg(&total_key)
+        .arg(&done_key)
+        .query_async(&mut redis_conn)
+        .await?;
 
     Ok(Json(json!({
         "ok": true, "complete": true, "artifact_id": artifact_id, "sha256": sha_hex
@@ -453,8 +630,12 @@ async fn assemble_transfer(
     for idx in 0..total_chunks {
         let key = format!("{}/{}_of_{}", base_key, idx, total_chunks);
         let part = s3::get_decrypted_artifact(
-            &state.s3, &state.config.s3_bucket, &key, &state.config.master_key,
-        ).await?;
+            &state.s3,
+            &state.config.s3_bucket,
+            &key,
+            &state.config.master_key,
+        )
+        .await?;
         sha2::Digest::update(&mut hasher, &part);
         merged.extend_from_slice(&part);
     }
