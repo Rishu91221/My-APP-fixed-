@@ -1017,15 +1017,27 @@ pub async fn download_apk_build(
     use axum::body::Body;
     use axum::http::{header, StatusCode};
     use axum::response::IntoResponse;
+    use tokio_util::io::ReaderStream;
 
     require_verified_role(&claims, Permission::DispatchTasks)?;
-    let job = state.apk_builds.get(id).await
+    let job = state
+        .apk_builds
+        .get(id)
+        .await
         .ok_or_else(|| ApiError::NotFound("build not found".into()))?;
     let path = crate::apk::resolve_download_path(&job)?;
-    let bytes = tokio::fs::read(&path).await
-        .map_err(|e| ApiError::Internal(format!("read apk: {e}")))?;
-    let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or("agent.apk");
-    let body = Body::from(bytes);
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| ApiError::Internal(format!("stat apk: {e}")))?;
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| ApiError::Internal(format!("open apk: {e}")))?;
+    let stream = ReaderStream::new(file);
+    let body = Body::from_stream(stream);
+    let filename = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("agent.apk");
     let mut res = body.into_response();
     *res.status_mut() = StatusCode::OK;
     res.headers_mut().insert(
@@ -1033,12 +1045,22 @@ pub async fn download_apk_build(
         header::HeaderValue::from_static("application/vnd.android.package-archive"),
     );
     res.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        header::HeaderValue::from_str(&meta.len().to_string())
+            .unwrap_or_else(|_| header::HeaderValue::from_static("0")),
+    );
+    res.headers_mut().insert(
         header::CONTENT_DISPOSITION,
-        header::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
-            .unwrap_or_else(|_| header::HeaderValue::from_static("attachment; filename=\"agent.apk\"")),
+        header::HeaderValue::from_str(&format!("attachment; filename="{filename}\""))
+            .unwrap_or_else(|_| header::HeaderValue::from_static("attachment; filename="agent.apk"")),
+    );
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
     );
     Ok(res)
 }
+
 
 async fn authorized_mdm_org(
     state: &AppState,
@@ -1090,7 +1112,7 @@ pub struct CreatePolicyRequest {
 
 pub async fn mdm_create_policy(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     Json(req): Json<CreatePolicyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let role = Role::from_str(&claims.role)?;
@@ -1105,7 +1127,7 @@ pub async fn mdm_create_policy(
 
 pub async fn mdm_get_policy(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let role = Role::from_str(&claims.role)?;
@@ -1124,7 +1146,7 @@ pub struct AssignPolicyRequest {
 
 pub async fn mdm_assign_policy(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     Path(policy_id): Path<Uuid>,
     Json(req): Json<AssignPolicyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -1201,7 +1223,7 @@ pub async fn mdm_assign_policy(
 
 pub async fn mdm_list_incidents(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let role = Role::from_str(&claims.role)?;
     if role != Role::Admin {
@@ -1213,7 +1235,7 @@ pub async fn mdm_list_incidents(
 
 pub async fn mdm_verify_audit(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let role = Role::from_str(&claims.role)?;
     if role != Role::Admin {
@@ -1234,10 +1256,10 @@ pub struct ApprovalRequestBody {
 
 pub async fn approval_request(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     Json(req): Json<ApprovalRequestBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    check_permission(&Role::from_str(&claims.role)?, Permission::DispatchTasks)?;
+    require_verified_role(&claims, Permission::DispatchTasks)?;
     let out = crate::approval::request_approval(
         &state.db, None, &req.action, &req.resource,
         req.payload.unwrap_or(json!({})), &claims.email,
@@ -1254,18 +1276,18 @@ pub struct ApprovalDecideBody {
 
 pub async fn approval_decide(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     axum::extract::Path(id): axum::extract::Path<Uuid>,
     Json(req): Json<ApprovalDecideBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    check_permission(&Role::from_str(&claims.role)?, Permission::DispatchTasks)?;
+    require_verified_role(&claims, Permission::DispatchTasks)?;
     let out = crate::approval::decide(&state.db, id, &claims.email, req.approve, req.note.as_deref()).await?;
     Ok(Json(out))
 }
 
 pub async fn approval_list(
     State(state): State<Arc<AppState>>,
-    Extension(_claims): Extension<Claims>,
+    AuthenticatedOperator(_claims): AuthenticatedOperator,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(crate::approval::list_pending(&state.db, 50).await?))
 }
@@ -1281,10 +1303,10 @@ pub struct GeofenceCreateBody {
 
 pub async fn geofence_create(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     Json(req): Json<GeofenceCreateBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    check_permission(&Role::from_str(&claims.role)?, Permission::ManageDevices)?;
+    require_verified_role(&claims, Permission::ManageDevices)?;
     Ok(Json(crate::geofence::create_geofence(
         &state.db, None, &req.name, req.lat, req.lon, req.radius_m,
         req.on_exit_action.as_deref().unwrap_or("alert"), &claims.email,
@@ -1293,7 +1315,7 @@ pub async fn geofence_create(
 
 pub async fn geofence_list(
     State(state): State<Arc<AppState>>,
-    Extension(_claims): Extension<Claims>,
+    AuthenticatedOperator(_claims): AuthenticatedOperator,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(crate::geofence::list_geofences(&state.db, 100).await?))
 }
@@ -1305,11 +1327,11 @@ pub struct GeofenceBindBody {
 
 pub async fn geofence_bind(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     axum::extract::Path(id): axum::extract::Path<Uuid>,
     Json(req): Json<GeofenceBindBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    check_permission(&Role::from_str(&claims.role)?, Permission::ManageDevices)?;
+    require_verified_role(&claims, Permission::ManageDevices)?;
     let _ = claims;
     Ok(Json(crate::geofence::bind_device(&state.db, id, req.device_id).await?))
 }
@@ -1323,17 +1345,17 @@ pub struct GeofenceEvalBody {
 
 pub async fn geofence_evaluate(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     Json(req): Json<GeofenceEvalBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    check_permission(&Role::from_str(&claims.role)?, Permission::ManageDevices)?;
+    require_verified_role(&claims, Permission::ManageDevices)?;
     let _ = claims;
     Ok(Json(crate::geofence::evaluate_position(&state.db, req.device_id, req.lat, req.lon).await?))
 }
 
 pub async fn tenant_list(
     State(state): State<Arc<AppState>>,
-    Extension(_claims): Extension<Claims>,
+    AuthenticatedOperator(_claims): AuthenticatedOperator,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(crate::tenant::list_orgs(&state.db).await?))
 }
@@ -1346,7 +1368,7 @@ pub struct TenantCreateBody {
 
 pub async fn tenant_create(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     Json(req): Json<TenantCreateBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let role = Role::from_str(&claims.role)?;
@@ -1370,16 +1392,16 @@ pub struct EmmConfigBody {
 
 pub async fn emm_config(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     Json(req): Json<EmmConfigBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    check_permission(&Role::from_str(&claims.role)?, Permission::ManageDevices)?;
+    require_verified_role(&claims, Permission::ManageDevices)?;
     Ok(Json(crate::emm::upsert_emm_config(&state.db, req.org_id, &req.enterprise_id, None, &claims.email).await?))
 }
 
 pub async fn emm_status(
     State(state): State<Arc<AppState>>,
-    Extension(_claims): Extension<Claims>,
+    AuthenticatedOperator(_claims): AuthenticatedOperator,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let org = q.get("org_id").and_then(|s| Uuid::parse_str(s).ok())
@@ -1389,10 +1411,10 @@ pub async fn emm_status(
 
 pub async fn emm_enrollment_plan(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    check_permission(&Role::from_str(&claims.role)?, Permission::ManageDevices)?;
+    require_verified_role(&claims, Permission::ManageDevices)?;
     let org = q.get("org_id").and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| ApiError::BadRequest("org_id required".into()))?;
     Ok(Json(crate::emm::plan_enrollment_token(&state.db, org, &claims.email).await?))
@@ -1406,16 +1428,16 @@ pub struct ZeroTouchConfigBody {
 
 pub async fn zerotouch_config(
     State(state): State<Arc<AppState>>,
-    Extension(claims): Extension<Claims>,
+    AuthenticatedOperator(claims): AuthenticatedOperator,
     Json(req): Json<ZeroTouchConfigBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    check_permission(&Role::from_str(&claims.role)?, Permission::ManageDevices)?;
+    require_verified_role(&claims, Permission::ManageDevices)?;
     Ok(Json(crate::zerotouch::upsert_config(&state.db, req.org_id, &req.customer_id, None, &claims.email).await?))
 }
 
 pub async fn zerotouch_status(
     State(state): State<Arc<AppState>>,
-    Extension(_claims): Extension<Claims>,
+    AuthenticatedOperator(_claims): AuthenticatedOperator,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let org = q.get("org_id").and_then(|s| Uuid::parse_str(s).ok())
