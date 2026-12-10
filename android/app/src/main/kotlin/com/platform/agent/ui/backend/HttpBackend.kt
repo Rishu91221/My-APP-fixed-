@@ -25,7 +25,7 @@ class HttpBackend(
             "Cover backend must use HTTPS base URL"
         }
         // Never point the cover client at the enterprise operator API.
-        require("/api/v1" not in normalized) {
+        require("/api/v1" !in normalized) {
             "Cover backend must not use operator /api/v1 base URL"
         }
     }
@@ -137,3 +137,6 @@ class HttpBackend(
             }
         }
 }
+```[cite: 42]
+
+Make sure `KernelSuModuleInstallModule.kt` is also saved with the fixed version we just did—it had no stray top-level code after the closing `}` of `object KernelSuModuleInstallModule`[cite: 41]. Run your Gradle build now, and share any new compiler or KSP output if another file surfaces.
