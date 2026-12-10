@@ -46,9 +46,47 @@ export const apkApi = {
 
   /** Returns a blob for the APK (caller should create/revoke object URL). */
   downloadBlob: async (id: string): Promise<Blob> => {
-    const res = await apiClient.get(`/apk/builds/${encodeURIComponent(id)}/download`, {
-      responseType: 'blob',
-    });
-    return res.data as Blob;
+    try {
+      const res = await apiClient.get(`/apk/builds/${encodeURIComponent(id)}/download`, {
+        responseType: 'blob',
+        // APKs can be large; default client timeout is too aggressive.
+        timeout: 600_000,
+        headers: {
+          Accept: 'application/vnd.android.package-archive, application/octet-stream, */*',
+        },
+      });
+      const data = res.data as Blob;
+      // Axios may put JSON error bodies into a Blob when responseType is blob.
+      if (data && data.type && data.type.includes('application/json')) {
+        const text = await data.text();
+        throw new Error(text || 'Download failed (JSON error body)');
+      }
+      if (!data || data.size === 0) {
+        throw new Error('Download returned an empty file');
+      }
+      return data;
+    } catch (err: any) {
+      // Surface real status/message instead of a generic "Network Error" / CORS blur.
+      const status = err?.response?.status;
+      const blob = err?.response?.data;
+      if (blob instanceof Blob) {
+        try {
+          const text = await blob.text();
+          throw new Error(
+            status
+              ? `Download failed (${status}): ${text.slice(0, 300)}`
+              : `Download failed: ${text.slice(0, 300)}`
+          );
+        } catch (e) {
+          if (e instanceof Error && e.message.startsWith('Download failed')) throw e;
+        }
+      }
+      if (err?.code === 'ERR_NETWORK' || err?.message === 'Network Error') {
+        throw new Error(
+          'Download network/CORS error. Ensure ALLOWED_ORIGINS includes the dashboard origin and the API is not timing out mid-download.'
+        );
+      }
+      throw err;
+    }
   },
 };
