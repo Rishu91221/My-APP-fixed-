@@ -69,8 +69,8 @@ object BackendSeams {
     }
 
     object NotConfigured : LeaderboardApi, HealthReportApi {
-        private fun notConfigured() =
-            Result.failure<Unit>(IllegalStateException("Backend is not configured"))
+        private fun <T> notConfigured(): Result<T> =
+            Result.failure(IllegalStateException("Backend is not configured"))
 
         override suspend fun submitScore(
             gameId: String,
