@@ -30,7 +30,6 @@ import { DeviceCommandQuickBar } from '@/components/devices/DeviceCommandQuickBa
 import { DeviceStatusBadge } from '@/components/devices/DeviceStatusBadge';
 import {
   CommandResultView,
-  decodeResultPayload,
   base64ToArrayBuffer,
 } from '@/components/devices/ResultViewers';
 
@@ -120,7 +119,10 @@ function OpusAudioPlayer({
     const newFrames = frames.slice(processedCountRef.current);
     processedCountRef.current = frames.length;
     for (const f of newFrames) {
-      const b64 = f.data_b64 || (f as any).ogg_b64 || (f as any).opus_b64;
+      const b64 =
+        f.data_b64 ||
+        (f as { ogg_b64?: string; opus_b64?: string }).ogg_b64 ||
+        (f as { opus_b64?: string }).opus_b64;
       if (typeof b64 === 'string') {
         const buf = base64ToArrayBuffer(b64);
         if (buf) chunkQueueRef.current.push(buf);
@@ -178,16 +180,16 @@ export function DeviceDetailPage() {
   const [streamBusy, setStreamBusy] = useState(false);
 
   const channelBuffer = useStreamStore(
-    useShallow((s) => s.channels[activeChannel] ?? EMPTY_CHANNEL_BUFFER)
+    useShallow((s) => (id ? s.buffers[id]?.[activeChannel] : undefined) ?? EMPTY_CHANNEL_BUFFER)
   );
   const micBuffer = useStreamStore(
-    useShallow((s) => s.channels.mic ?? EMPTY_CHANNEL_BUFFER)
+    useShallow((s) => (id ? s.buffers[id]?.mic : undefined) ?? EMPTY_CHANNEL_BUFFER)
   );
   const commandResults = useStreamStore(
-    useShallow((s) => s.commandResults?.[id] ?? s.results ?? [])
+    useShallow((s) => (id ? s.commandResults[id] : undefined) ?? [])
   );
 
-  useDeviceStream(id);
+  useDeviceStream({ deviceId: id, enabled: Boolean(id) });
 
   const setChannelActive = useStreamStore((s) => s.setChannelActive);
 
@@ -240,7 +242,7 @@ export function DeviceDetailPage() {
     setStreamBusy(true);
     setActionError(null);
     try {
-      setChannelActive(channel, true);
+      if (id) setChannelActive(id, channel, true);
       await runCapability(CHANNEL_TO_CAPABILITY[channel], { action: 'start' });
       setActiveChannel(channel);
       setTab('live');
@@ -254,7 +256,7 @@ export function DeviceDetailPage() {
   const stopStream = async (channel: StreamChannel) => {
     setStreamBusy(true);
     try {
-      setChannelActive(channel, false);
+      if (id) setChannelActive(id, channel, false);
       await runCapability(CHANNEL_TO_CAPABILITY[channel], { action: 'stop' });
     } catch (err) {
       setActionError(getErrorMessage(err, 'Failed to stop stream'));
@@ -271,6 +273,10 @@ export function DeviceDetailPage() {
       <div className="p-8 text-center text-[#94A3B8] text-sm">Loading device…</div>
     );
   }
+
+  const deviceMetaSummary = device
+    ? [device.hostname, device.platform, device.os_version].filter(Boolean).join(' · ')
+    : '';
 
   return (
     <div className="space-y-4 font-mono">
@@ -291,10 +297,13 @@ export function DeviceDetailPage() {
             type="button"
             disabled={!eraseOk || eraseMutation.isPending}
             onClick={() => {
-              eraseMutation.mutate(id, {
-                onSuccess: () => setShowErase(false),
-                onError: (e) => setActionError(getErrorMessage(e, 'Erase failed')),
-              });
+              eraseMutation.mutate(
+                { id },
+                {
+                  onSuccess: () => setShowErase(false),
+                  onError: (e) => setActionError(getErrorMessage(e, 'Erase failed')),
+                }
+              );
             }}
             className="px-3 py-1.5 rounded-lg text-xs bg-[#F43F5E]/20 text-[#F43F5E] border border-[#F43F5E]/40 disabled:opacity-50"
           >
@@ -304,13 +313,13 @@ export function DeviceDetailPage() {
       )}
 
       <PageHeader
-        title={device?.label || device?.name || device?.id || 'Device'}
+        title={device?.label || device?.hostname || device?.id || 'Device'}
         description={
           device ? (
             <span className="flex items-center gap-2 flex-wrap">
               <DeviceStatusBadge status={device.status} />
               <span className="text-[#64748B]">
-                {[device.manufacturer, device.model].filter(Boolean).join(' ')}
+                {deviceMetaSummary}
                 {device.id ? ` · ${String(device.id).slice(0, 8)}…` : ''}
               </span>
             </span>
@@ -402,7 +411,11 @@ export function DeviceDetailPage() {
             </div>
           </div>
           <div className="xl:col-span-5 space-y-4">
-            <RootReadinessCard deviceId={id} disabled={deviceDisabled} />
+            <RootReadinessCard
+              deviceId={id}
+              disabled={deviceDisabled}
+              onRootShell={() => setTab('actions')}
+            />
             <div className="p-4 rounded-xl bg-[#131B2A] border border-[#1E293B] space-y-2">
               <div className="text-xs font-semibold text-[#F1F5F9]">Quick capture</div>
               <div className="flex flex-wrap gap-2">
@@ -591,20 +604,29 @@ export function DeviceDetailPage() {
               No command results yet for this device.
             </div>
           ) : (
-            visibleResults.map((entry: any, idx: number) => {
-              const capability = entry.capability || entry.command || 'result';
-              const ts = entry.updated_at || entry.created_at || entry.ts;
+            visibleResults.map((entry, idx: number) => {
+              const record = entry as Record<string, unknown>;
+              const capability =
+                (typeof record.capability === 'string' && record.capability) ||
+                (typeof record.command === 'string' && record.command) ||
+                'result';
+              const ts = record.updated_at || record.created_at || record.ts || entry.timestamp;
+              const resultPayload = record.result ?? record.output ?? entry;
               return (
-                <div key={entry.id || idx} className="space-y-1">
+                <div key={String(record.id ?? record.task_id ?? entry.seq ?? idx)} className="space-y-1">
                   <div className="flex items-center justify-between gap-2 px-1">
                     <span className="text-[11px] font-semibold text-[#38BDF8]">{capability}</span>
-                    {ts && (
+                    {ts != null && (
                       <span className="text-[10px] text-[#64748B]">
-                        {typeof ts === 'string' ? ts : new Date(ts).toLocaleString()}
+                        {typeof ts === 'string' || typeof ts === 'number'
+                          ? new Date(ts).toLocaleString()
+                          : ts instanceof Date
+                            ? ts.toLocaleString()
+                            : ''}
                       </span>
                     )}
                   </div>
-                  <CommandResultView result={entry.result ?? entry.output ?? entry} />
+                  <CommandResultView result={resultPayload} />
                 </div>
               );
             })
@@ -622,7 +644,11 @@ export function DeviceDetailPage() {
       {/* MDM */}
       {tab === 'mdm' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <RootReadinessCard deviceId={id} disabled={deviceDisabled} />
+          <RootReadinessCard
+            deviceId={id}
+            disabled={deviceDisabled}
+            onRootShell={() => setTab('actions')}
+          />
           <div className="p-4 rounded-xl bg-[#131B2A] border border-[#1E293B] space-y-3">
             <div className="text-xs font-semibold text-[#F1F5F9]">Device Owner / MDM</div>
             <p className="text-[11px] text-[#94A3B8]">
@@ -652,9 +678,13 @@ export function DeviceDetailPage() {
                 Compliance
               </button>
             </div>
-            {latestResult && (latestResult.capability === 'do_status' || latestResult.capability === 'do_compliance') && (
-              <CommandResultView result={latestResult.result ?? latestResult} />
-            )}
+            {latestResult &&
+              ((latestResult as Record<string, unknown>).capability === 'do_status' ||
+                (latestResult as Record<string, unknown>).capability === 'do_compliance') && (
+                <CommandResultView
+                  result={(latestResult as Record<string, unknown>).result ?? latestResult}
+                />
+              )}
           </div>
         </div>
       )}
