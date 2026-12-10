@@ -12,10 +12,10 @@ object DoAutoTimeModule : ImplantModule {
         return try {
             val required = params.optBoolean("required", true)
             val result = DeviceOwnerHelper.setAutoTimeRequired(context, required)
-    }
-            if (result is JSONObject && !result.has("ok")) result.put("ok", true)
+            if (!result.has("ok")) result.put("ok", true)
             result
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "do_auto_time_failed")
         }
     }
+}
