@@ -35,18 +35,28 @@ pub struct AppState {
 
 impl AppState {
     pub async fn initialize(config: AppConfig, metrics: PrometheusHandle) -> AppResult<Self> {
+        let max_pool_conns = std::env::var("DB_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or(8);
+
         let db = PgPoolOptions::new()
-            .max_connections(20)
+            .max_connections(max_pool_conns)
             .acquire_timeout(Duration::from_secs(5))
             .connect(&config.database_url)
             .await?;
 
-        let read_url = std::env::var("DATABASE_READ_URL").unwrap_or_else(|_| config.database_url.clone());
+        let read_url = std::env::var("DATABASE_READ_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| config.database_url.clone());
+
         let db_read = if read_url == config.database_url {
             db.clone()
         } else {
             PgPoolOptions::new()
-                .max_connections(20)
+                .max_connections(max_pool_conns)
                 .acquire_timeout(Duration::from_secs(5))
                 .connect(&read_url)
                 .await?
@@ -57,8 +67,11 @@ impl AppState {
             .await
             .map_err(|e| crate::error::ApiError::ServiceUnavailable(format!("redis connect error: {e}")))?;
 
-        let nats_url = std::env::var("NATS_URL")
-            .unwrap_or_else(|_| "nats://127.0.0.1:4222".to_string());
+        let nats_url = if config.nats_url.trim().is_empty() {
+            "nats://127.0.0.1:4222".to_string()
+        } else {
+            config.nats_url.clone()
+        };
 
         let nats = if let Ok(creds_path) = std::env::var("NATS_CREDS_PATH") {
             async_nats::ConnectOptions::with_credentials_file(std::path::Path::new(&creds_path))
@@ -90,7 +103,7 @@ impl AppState {
             .build();
         let s3 = S3Client::from_conf(s3_cfg);
 
-        let (frame_tx, _) = broadcast::channel::<RelayFrame>(2048);
+        let (frame_tx, _) = broadcast::channel::<RelayFrame>(1024);
 
         Ok(Self {
             config,
