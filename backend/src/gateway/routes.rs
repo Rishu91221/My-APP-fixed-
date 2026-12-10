@@ -27,17 +27,22 @@ async fn ready_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse 
         .fetch_one(&state.db)
         .await
         .is_ok();
-    let mut redis_ok = false;
-    {
+
+    let redis_ok = {
         let mut conn = state.redis.clone();
-        redis_ok = redis::cmd("PING")
+        redis::cmd("PING")
             .query_async::<String>(&mut conn)
             .await
             .map(|s| s.eq_ignore_ascii_case("PONG"))
-            .unwrap_or(false);
-    }
-    let nats_ok = true;
-    let ready = db_ok && redis_ok;
+            .unwrap_or(false)
+    };
+
+    let nats_ok = matches!(
+        state.nats.connection_state(),
+        async_nats::connection::State::Connected
+    );
+
+    let ready = db_ok && redis_ok && nats_ok;
     let body = json!({
         "status": if ready { "ready" } else { "not_ready" },
         "db": db_ok,
