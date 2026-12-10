@@ -18,7 +18,7 @@ futures-util = "0.3"
 argon2 = { version = "0.5", features = ["std", "password-hash"] }
 hkdf = "0.12"
 dashmap = "6"
-tokio-util = { version = "0.7", features = ["rt"] }
+tokio-util = { version = "0.7", features = ["rt", "io"] }
 hex = "0.4"
 hmac = "0.12"
 jsonwebtoken = "9.3"
