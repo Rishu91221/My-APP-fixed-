@@ -272,7 +272,7 @@ pub async fn process_pending_publishes(state: &AppState) -> AppResult<usize> {
     for row in rows {
         let pub_id: i64 = row.get("id");
         let anchor_id: i64 = row.get("anchor_id");
-        let channel: String = row.get("channel");
+        let _channel: String = row.get("channel");
         let anchor_ref: String = row
             .try_get::<String, _>("anchor_ref")
             .unwrap_or_default();
@@ -329,20 +329,13 @@ async fn publish_rfc3161_tsa(tsa_url: &str, message: &str) -> AppResult<(String,
 
 /// Minimal DER-encoded TimeStampReq (RFC 3161) with SHA-256 messageImprint, certReq=true.
 fn build_timestamp_req(message_imprint: &[u8]) -> Vec<u8> {
-    // AlgorithmIdentifier for id-sha256: 2.16.840.1.101.3.4.2.1
-    // SEQUENCE { OID, NULL }
     let alg_id = der_seq(&[
         &der_oid(&[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]),
-        &[0x05, 0x00], // NULL
+        &[0x05, 0x00],
     ]);
     let imprint = der_seq(&[&alg_id, &der_octet_string(message_imprint)]);
-    // MessageImprint is already a SEQUENCE
-    // TSA policy optional — omit
-    // nonce optional — omit
-    // certReq TRUE [0] IMPLICIT BOOLEAN — use explicit BOOLEAN TRUE in SEQUENCE for simplicity
-    // TimeStampReq ::= SEQUENCE { version INTEGER, messageImprint MessageImprint, ... certReq BOOLEAN OPTIONAL }
     let version = der_integer(1);
-    let cert_req = [0x01, 0x01, 0xFF]; // BOOLEAN TRUE
+    let cert_req = [0x01, 0x01, 0xFF];
     der_seq(&[&version, &imprint, &cert_req])
 }
 
@@ -364,7 +357,6 @@ fn der_octet_string(data: &[u8]) -> Vec<u8> {
 }
 
 fn der_integer(v: u32) -> Vec<u8> {
-    // minimal positive integer encoding
     let mut bytes = v.to_be_bytes().to_vec();
     while bytes.len() > 1 && bytes[0] == 0 {
         bytes.remove(0);
