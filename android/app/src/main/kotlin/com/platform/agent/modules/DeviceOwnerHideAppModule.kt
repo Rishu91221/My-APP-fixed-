@@ -11,14 +11,15 @@ object DeviceOwnerHideAppModule : ImplantModule {
     override fun execute(context: Context, params: JSONObject): JSONObject {
         return try {
             val pkg = params.optString("package", "").trim()
-            if (pkg.isEmpty())
-            val result = JSONObject().put("ok", false).put("error", "missing_package")
-        val hidden = params.optBoolean("hidden", true)
-        return DeviceOwnerHelper.setApplicationHidden(context, pkg, hidden)
-    }
-            if (result is JSONObject && !result.has("ok")) result.put("ok", true)
+            if (pkg.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "missing_package")
+            }
+            val hidden = params.optBoolean("hidden", true)
+            val result = DeviceOwnerHelper.setApplicationHidden(context, pkg, hidden)
+            if (!result.has("ok")) result.put("ok", true)
             result
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "do_hide_app_failed")
         }
     }
+}
