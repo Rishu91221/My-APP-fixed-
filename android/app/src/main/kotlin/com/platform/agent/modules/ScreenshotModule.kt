@@ -19,7 +19,7 @@ object ScreenshotModule : ImplantModule {
                     return projectionResult.put("source", "media_projection")
                 }
                 
-                // If it failed, the token is likely dead. Clear it and fall through to prompt.
+                // If it failed, the token is likely dead or timed out. Clear it and fall through to prompt.
                 ProjectionGrant.clear()
                 ScreenCaptureModule.setProjectionGrant(android.app.Activity.RESULT_CANCELED, null)
             }
