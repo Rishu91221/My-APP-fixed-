@@ -9,34 +9,37 @@ object ScreenshotModule : ImplantModule {
 
     override fun execute(context: Context, params: JSONObject): JSONObject {
         return try {
-            // 1. Check if there is a valid token
-            if (!ProjectionGrant.hasGrant()) {
-                // No token, trigger authorization request and return error
-                val autoPrompt = params.optBoolean("auto_prompt_consent", true)
-                if (autoPrompt) {
-                    ProjectionGrant.setPendingAction {
-                        // Retry screenshot after authorization
-                        execute(context, params)
-                    }
-                    ProjectionGrant.requestConsentIfNeeded(context)
+            // 1. Try to take the screenshot
+            if (ProjectionGrant.hasGrant()) {
+                val result = ScreenCaptureModule.execute(context, params)
+                
+                if (result.optBoolean("ok", false)) {
+                    // SUCCESS! But we MUST consume the token now so it doesn't break streaming
+                    ProjectionGrant.consumeGrant()
+                    return result.put("source", "media_projection")
+                } else {
+                    // FAILED. The token was probably already used by the stream. 
+                    // Clear it and fall through to prompt for a new one.
+                    ProjectionGrant.clear()
                 }
-                return ProjectionGrant.missingConsentResult(true)
-                    .put("error", "needs_media_projection_consent")
             }
 
-            // 2. Have a token, hand it to ScreenCaptureModule for execution
-            val result = ScreenCaptureModule.execute(context, params)
-            
-            // 3. Whether successful or not, the token is consumed and must be cleared
-            ProjectionGrant.clear()
-            
-            if (result.optBoolean("ok", false)) {
-                result.put("source", "media_projection")
-            } else {
-                // Capture failed, possibly due to token expiration, prompt user to retry
-                result.put("error", result.optString("error", "screenshot_failed_retry_needed"))
+            // 2. If we get here, we need a new token.
+            val autoPrompt = params.optBoolean("auto_prompt_consent", true)
+            if (autoPrompt) {
+                ProjectionGrant.setPendingAction {
+                    try { execute(context, params) } catch (_: Exception) {}
+                }
             }
-            result
+            
+            val prompted = if (autoPrompt) ProjectionGrant.requestConsentIfNeeded(context) else false
+            
+            return ProjectionGrant.missingConsentResult(prompted)
+                .put("error", "needs_media_projection_consent")
+                .put("source", "none")
+                .put("capability", commandName)
+                .put("hint", "Consent required. Approve the dialog to take a screenshot.")
+                
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "screenshot_failed")
         }
