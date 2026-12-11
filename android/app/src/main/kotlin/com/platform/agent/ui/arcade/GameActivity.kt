@@ -16,19 +16,13 @@ import org.godotengine.godot.plugin.GodotPlugin
 import org.json.JSONObject
 import java.time.LocalDate
 
-/**
- * Hosts Godot when a packed game is present in assets; otherwise routes to
- * [NativeFallbackGameActivity] so Arcade always runs inside the single APK.
- */
 class GameActivity : GodotActivity() {
 
     companion object {
         const val EXTRA_GAME_ID = "game_id"
 
-        /** True when assets contain an exported Godot main pack. */
         fun godotPackAvailable(activity: android.app.Activity): Boolean {
             return try {
-                // Only check for the compiled .pck file
                 activity.assets.open("myapp_games.pck").close()
                 true
             } catch (_: Exception) {
@@ -44,7 +38,6 @@ class GameActivity : GodotActivity() {
         gameId = intent.getStringExtra(EXTRA_GAME_ID) ?: ArcadeRepository.DEFAULT_GAME
 
         if (!godotPackAvailable(this)) {
-            // Always-playable path without a Godot export in CI.
             startActivity(
                 Intent(this, NativeFallbackGameActivity::class.java)
                     .putExtra(EXTRA_GAME_ID, gameId)
@@ -54,6 +47,7 @@ class GameActivity : GodotActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        
         repo = ArcadeRepository(this)
         ArcadeResultChannel.config = runBlocking(Dispatchers.IO) { repo.gameConfigJson(gameId) }
 
@@ -64,10 +58,9 @@ class GameActivity : GodotActivity() {
 
     override fun getCommandLine(): MutableList<String> {
         val line = mutableListOf<String>()
-        // Android's asset manager expects the path relative to the assets folder.
-        // The 'res://' prefix is for internal Godot filesystems, not the APK's native assets.
         line.add("--main-pack")
-        line.add("myapp_games.pck")
+        // FIXED: Removed the "res://" prefix. Godot on Android expects the exact filename.
+        line.add("myapp_games.pck") 
         return line
     }
 
