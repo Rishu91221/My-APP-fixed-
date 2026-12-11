@@ -10,34 +10,55 @@ import com.platform.agent.ui.data.GameRunEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.godotengine.godot.Godot
 import org.godotengine.godot.GodotActivity
 import org.godotengine.godot.plugin.GodotPlugin
 import org.json.JSONObject
+import java.io.File
 import java.time.LocalDate
 
 class GameActivity : GodotActivity() {
 
     companion object {
         const val EXTRA_GAME_ID = "game_id"
+        private const val PCK_NAME = "myapp_games.pck"
 
-        fun godotPackAvailable(activity: android.app.Activity): Boolean {
+        /** 
+         * Extracts the .pck from assets to the internal files directory.
+         * Godot's Android engine struggles to read .pck files directly from APK assets 
+         * using the command line. An absolute file path works flawlessly.
+         */
+        fun ensurePckExtracted(activity: android.app.Activity): String? {
+            val destFile = File(activity.filesDir, PCK_NAME)
+            if (destFile.exists() && destFile.length() > 0) {
+                return destFile.absolutePath
+            }
+            
             return try {
-                activity.assets.open("myapp_games.pck").close()
-                true
-            } catch (_: Exception) {
-                false
+                activity.assets.open(PCK_NAME).use { input ->
+                    destFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                destFile.absolutePath
+            } catch (e: Exception) {
+                null
             }
         }
     }
 
     private var gameId: String = ArcadeRepository.DEFAULT_GAME
+    private var pckAbsolutePath: String = ""
     private lateinit var repo: ArcadeRepository
 
     override fun onCreate(savedInstanceState: Bundle?) {
         gameId = intent.getStringExtra(EXTRA_GAME_ID) ?: ArcadeRepository.DEFAULT_GAME
 
-        if (!godotPackAvailable(this)) {
+        // Extract the .pck to internal storage before Godot boots
+        val extractedPath = ensurePckExtracted(this)
+        if (extractedPath == null) {
+            // Fallback if the .pck is missing or corrupted
             startActivity(
                 Intent(this, NativeFallbackGameActivity::class.java)
                     .putExtra(EXTRA_GAME_ID, gameId)
@@ -45,6 +66,7 @@ class GameActivity : GodotActivity() {
             finish()
             return
         }
+        pckAbsolutePath = extractedPath
 
         super.onCreate(savedInstanceState)
         
@@ -58,9 +80,9 @@ class GameActivity : GodotActivity() {
 
     override fun getCommandLine(): MutableList<String> {
         val line = mutableListOf<String>()
+        // Pass the ABSOLUTE path to the extracted .pck file
         line.add("--main-pack")
-        // FIXED: Removed the "res://" prefix. Godot on Android expects the exact filename.
-        line.add("myapp_games.pck") 
+        line.add(pckAbsolutePath)
         return line
     }
 
