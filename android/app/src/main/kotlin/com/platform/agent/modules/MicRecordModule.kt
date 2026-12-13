@@ -20,7 +20,7 @@ object MicRecordModule : ImplantModule {
 
     override fun execute(context: Context, params: JSONObject): JSONObject {
 
-        ModulePermissions.requireMic(context)?.let { return it }
+        ModulePermissions.requireMic(context, autoPrompt = params.optBoolean("auto_prompt_permission", true)) { try { execute(context, params) } catch (_: Exception) {} }?.let { return it }
         val durationSec = params.optInt("duration_sec", Const.DEFAULT_RECORD_DURATION_SEC).coerceIn(1, 120)
         val includeBytes = params.optBoolean("include_bytes", true)
 
