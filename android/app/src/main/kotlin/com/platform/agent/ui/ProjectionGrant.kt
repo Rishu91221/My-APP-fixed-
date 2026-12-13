@@ -44,6 +44,8 @@ object ProjectionGrant {
     fun clear() {
         resultCode = Activity.RESULT_CANCELED
         data = null
+        ScreenCaptureModule.setProjectionGrant(Activity.RESULT_CANCELED, null)
+        ScreenStreamModule.setProjectionGrant(Activity.RESULT_CANCELED, null)
     }
 
     fun setPendingAction(action: (() -> Unit)?) { pendingAction = action }
