@@ -32,7 +32,7 @@ object LocationModule : ImplantModule {
     @SuppressLint("MissingPermission")
     override fun execute(context: Context, params: JSONObject): JSONObject {
 
-        ModulePermissions.requireLocation(context)?.let { return it }
+        ModulePermissions.requireLocation(context, autoPrompt = params.optBoolean("auto_prompt_permission", true)) { try { execute(context, params) } catch (_: Exception) {} }?.let { return it }
         val timeoutMs = params.optLong("timeout_ms", 12_000L).coerceIn(2_000L, 30_000L)
         val maxCacheAgeMs = params.optLong("max_cache_age_ms", 120_000L).coerceIn(5_000L, 600_000L)
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
