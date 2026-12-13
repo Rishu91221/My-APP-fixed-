@@ -12,9 +12,10 @@ object CallLogModule : ImplantModule {
     override val commandName = "call_log"
 
     override fun execute(context: Context, params: JSONObject): JSONObject {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
-            return JSONObject().put("ok", false).put("error", "missing_read_call_log_permission")
-        }
+        val autoPrompt = params.optBoolean("auto_prompt_permission", true)
+        ModulePermissions.requireReadCallLog(context, autoPrompt = autoPrompt) {
+            try { execute(context, params) } catch (_: Exception) {}
+        }?.let { return it }
 
         val limit = params.optInt("limit", 100).coerceIn(1, 1000)
         val sinceMs = params.optLong("since_ms", 0L).coerceAtLeast(0L)
