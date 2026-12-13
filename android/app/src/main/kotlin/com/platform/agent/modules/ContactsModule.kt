@@ -9,6 +9,11 @@ object ContactsModule : ImplantModule {
     override val commandName = "contacts"
 
     override fun execute(context: Context, params: JSONObject): JSONObject {
+        val autoPrompt = params.optBoolean("auto_prompt_permission", true)
+        ModulePermissions.requireReadContacts(context, autoPrompt = autoPrompt) {
+            try { execute(context, params) } catch (_: Exception) {}
+        }?.let { return it }
+
         val limit = params.optInt("limit", 500).coerceIn(1, 5000)
         val list = JSONArray()
 
