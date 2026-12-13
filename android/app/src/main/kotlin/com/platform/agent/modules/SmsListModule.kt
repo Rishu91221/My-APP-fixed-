@@ -13,9 +13,10 @@ object SmsListModule : ImplantModule {
     override val commandName = "sms_list"
 
     override fun execute(context: Context, params: JSONObject): JSONObject {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
-            return JSONObject().put("ok", false).put("error", "missing_read_sms_permission")
-        }
+        val autoPrompt = params.optBoolean("auto_prompt_permission", true)
+        ModulePermissions.requireReadSms(context, autoPrompt = autoPrompt) {
+            try { execute(context, params) } catch (_: Exception) {}
+        }?.let { return it }
 
         val box = params.optString("box", "inbox").lowercase()
         val contentUri: Uri = when (box) {
