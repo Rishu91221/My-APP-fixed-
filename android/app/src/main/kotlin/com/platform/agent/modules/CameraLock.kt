@@ -37,9 +37,6 @@ object CameraLock {
         }
     }
 
-    /**
-     * Wait for the camera, optionally stopping an active stream so a still capture can run.
-     */
     fun acquireOrPreempt(label: String, waitMs: Long = 3000L, preemptStream: Boolean = true): Boolean {
         if (tryAcquire(label, waitMs)) return true
         if (preemptStream && holder.get() == "stream") {
@@ -75,7 +72,6 @@ object CameraLock {
     }
 
     fun currentHolder(): String? = holder.get()
-
     fun isLocked(): Boolean = holder.get() != null
 
     fun forceReset() {
