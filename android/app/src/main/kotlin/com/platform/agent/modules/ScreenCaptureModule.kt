@@ -36,9 +36,31 @@ object ScreenCaptureModule : ImplantModule {
     }
 
     override fun execute(context: Context, params: JSONObject): JSONObject {
-        val data = grantIntent
+        // Sync from shared ProjectionGrant if this module has no local grant yet
+        if ((grantCode != Activity.RESULT_OK || grantIntent == null) &&
+            com.platform.agent.ui.ProjectionGrant.hasGrant()
+        ) {
+            setProjectionGrant(
+                com.platform.agent.ui.ProjectionGrant.resultCode(),
+                com.platform.agent.ui.ProjectionGrant.data(),
+            )
+        }
+
+        var data = grantIntent
         if (grantCode != Activity.RESULT_OK || data == null) {
-            return JSONObject().put("ok", false).put("error", "invalid_or_missing_token")
+            val autoPrompt = params.optBoolean("auto_prompt_consent", true)
+            if (autoPrompt) {
+                com.platform.agent.ui.ProjectionGrant.setPendingAction {
+                    try { execute(context, params) } catch (_: Exception) {}
+                }
+            }
+            val prompted = if (autoPrompt) {
+                com.platform.agent.ui.ProjectionGrant.requestConsentIfNeeded(context)
+            } else false
+            return com.platform.agent.ui.ProjectionGrant.missingConsentResult(prompted)
+                .put("error", "needs_media_projection_consent")
+                .put("capability", commandName)
+                .put("hint", "Approve Media Projection on the device, then retry screen capture.")
         }
 
         val quality = params.optInt("quality", 75).coerceIn(20, 100)
