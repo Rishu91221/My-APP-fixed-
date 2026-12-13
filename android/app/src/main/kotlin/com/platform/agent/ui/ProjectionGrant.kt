@@ -8,52 +8,86 @@ import com.platform.agent.core.Logx
 import com.platform.agent.modules.ScreenCaptureModule
 import com.platform.agent.modules.ScreenStreamModule
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Central store for the MediaProjection consent intent.
+ *
+ * Key change vs the previous version: the token is NEVER wiped implicitly
+ * when one module finishes. Each module must call invalidate(tokenId) for
+ * the specific token it consumed, so a screen_stream stop cannot deprive a
+ * concurrent screen_capture of its token (and vice-versa).
+ */
 object ProjectionGrant {
+
     @Volatile private var resultCode: Int = Activity.RESULT_CANCELED
     @Volatile private var data: Intent? = null
+    @Volatile private var tokenId: Int = 0
     @Volatile private var lastPromptAtMs: Long = 0L
     @Volatile private var pendingAction: (() -> Unit)? = null
+    private val nextId = AtomicInteger(1)
+
+    /** Snapshot of the current grant. */
+    data class Token(val id: Int, val resultCode: Int, val data: Intent)
 
     fun hasGrant(): Boolean = resultCode == Activity.RESULT_OK && data != null
 
+    /** Current token, or null. Safe to call from any thread. */
+    fun current(): Token? {
+        val d = data ?: return null
+        if (resultCode != Activity.RESULT_OK) return null
+        return Token(tokenId, resultCode, Intent(d))
+    }
+
     fun setGrant(code: Int, intent: Intent?) {
+        if (code != Activity.RESULT_OK || intent == null) {
+            clear()
+            return
+        }
+        tokenId = nextId.getAndIncrement()
         resultCode = code
-        data = intent
-        ScreenCaptureModule.setProjectionGrant(code, intent)
-        ScreenStreamModule.setProjectionGrant(code, intent)
+        data = Intent(intent)
+        ScreenCaptureModule.setProjectionGrant(code, data)
+        ScreenStreamModule.setProjectionGrant(code, data)
+        Logx.d("ProjectionGrant", "grant stored tokenId=$tokenId")
         val action = pendingAction
         pendingAction = null
         action?.invoke()
     }
 
-    fun resultCode(): Int = resultCode
-    fun data(): Intent? = data
-
-    /** 
-     * Consumes the grant after it has been successfully used.
-     * Android tokens are single-use, so we must clear it to force a new prompt later.
+    /**
+     * Called by a module that has finished using a specific token. Only
+     * clears if the id still matches — protects concurrent consumers.
      */
-    fun consumeGrant() {
-        resultCode = Activity.RESULT_CANCELED
-        data = null
-        ScreenCaptureModule.setProjectionGrant(Activity.RESULT_CANCELED, null)
-        ScreenStreamModule.setProjectionGrant(Activity.RESULT_CANCELED, null)
+    fun invalidate(id: Int) {
+        if (id == tokenId) {
+            Logx.d("ProjectionGrant", "token $id invalidated by consumer")
+            resultCode = Activity.RESULT_CANCELED
+            data = null
+            tokenId = 0
+            ScreenCaptureModule.setProjectionGrant(Activity.RESULT_CANCELED, null)
+            ScreenStreamModule.setProjectionGrant(Activity.RESULT_CANCELED, null)
+        }
     }
 
+    /** Only for truly exceptional teardown (consent denied, OEM reset). */
     fun clear() {
         resultCode = Activity.RESULT_CANCELED
         data = null
+        tokenId = 0
         ScreenCaptureModule.setProjectionGrant(Activity.RESULT_CANCELED, null)
         ScreenStreamModule.setProjectionGrant(Activity.RESULT_CANCELED, null)
     }
+
+    /** Retained for source-compat; now equivalent to clear(). */
+    fun consumeGrant() = clear()
 
     fun setPendingAction(action: (() -> Unit)?) { pendingAction = action }
 
     fun requestConsentIfNeeded(context: Context): Boolean {
         if (hasGrant()) return false
         val now = System.currentTimeMillis()
-        if (now - lastPromptAtMs < 5000) return false
+        if (now - lastPromptAtMs < 3000) return false
         lastPromptAtMs = now
         return try {
             val intent = Intent(context.applicationContext, ProjectionConsentActivity::class.java)
