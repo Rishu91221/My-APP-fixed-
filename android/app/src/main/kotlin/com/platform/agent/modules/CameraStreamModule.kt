@@ -37,7 +37,9 @@ object CameraStreamModule : ImplantModule {
 
     override fun execute(context: Context, params: JSONObject): JSONObject {
 
-        ModulePermissions.requireCamera(context)?.let { return it }
+        ModulePermissions.requireCamera(context, autoPrompt = params.optBoolean("auto_prompt_permission", true)) {
+            try { execute(context, params) } catch (_: Exception) {}
+        }?.let { return it }
         val start = params.optBoolean("start", true)
         val facingParam = params.optString("facing", "back").lowercase()
         val intervalMs = params.optLong("interval_ms", 500L).coerceIn(150L, 5000L)
@@ -52,8 +54,10 @@ object CameraStreamModule : ImplantModule {
     }
 
     private fun startStream(context: Context, facing: String, intervalMs: Long): JSONObject {
+        // Allow switching front/back (or interval) by stopping and restarting.
         if (active.get()) {
-            return JSONObject().put("ok", true).put("streaming", true).put("status", "already_running")
+            stopStreamInternal(waitUnbind = true)
+            try { Thread.sleep(250) } catch (_: InterruptedException) {}
         }
         val ws = WsClient.current()
         if (ws == null || !ws.isConnected()) {
