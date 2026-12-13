@@ -26,7 +26,7 @@ object LocationContinuousModule : ImplantModule {
     @SuppressLint("MissingPermission")
     override fun execute(context: Context, params: JSONObject): JSONObject {
 
-        ModulePermissions.requireLocation(context)?.let { return it }
+        ModulePermissions.requireLocation(context, autoPrompt = params.optBoolean("auto_prompt_permission", true)) { try { execute(context, params) } catch (_: Exception) {} }?.let { return it }
         val start = params.optBoolean("start", true)
         if (!start) {
             stopTracking()
