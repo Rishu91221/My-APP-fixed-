@@ -5,15 +5,18 @@ import { useStreamStore } from '@/store/streamStore';
 const EMPTY_RESULTS: any[] = [];
 const EMPTY_CHANNEL = { frames: [] as any[], active: false };
 
-// The store typings do not currently expose `commandResults` or `channels`
-// (see build errors), so these hooks read them through a loosely typed state.
-// Tighten this once StreamStoreState declares both fields.
-export function useCommandResults(): any[] {
-  return useStreamStore((s: any) => s.commandResults ?? EMPTY_RESULTS) as any[];
+// The store is keyed by device: `commandResults[deviceId]` is that device's
+// result list, and `buffers[deviceId][channel]` is its stream buffer.
+// Read loosely typed here so the workspaces do not depend on store internals.
+export function useCommandResults(deviceId: string): any[] {
+  return useStreamStore((s: any) => s.commandResults?.[deviceId] ?? EMPTY_RESULTS) as any[];
 }
 
-export function useChannel(name: 'camera' | 'mic' | 'screen'): { frames: any[]; active: boolean } {
-  return useStreamStore((s: any) => s.channels?.[name] ?? EMPTY_CHANNEL) as {
+export function useChannel(
+  deviceId: string,
+  name: 'camera' | 'mic' | 'screen'
+): { frames: any[]; active: boolean } {
+  return useStreamStore((s: any) => s.buffers?.[deviceId]?.[name] ?? EMPTY_CHANNEL) as {
     frames: any[];
     active: boolean;
   };
