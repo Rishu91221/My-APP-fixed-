@@ -34,7 +34,7 @@ object CameraCaptureModule : ImplantModule {
         ModulePermissions.requireCamera(context)?.let { return it }
         val facing = params.optString("facing", "back").lowercase()
         val quality = params.optInt("quality", 80).coerceIn(20, 100)
-        val timeoutMs = params.optLong("timeout_ms", 15_000L).coerceIn(5_000L, 30_000L)
+        val timeoutMs = params.optLong("timeout_ms", 45_000L).coerceIn(10_000L, 90_000L)
 
         if (!CameraLock.acquireOrPreempt("capture", waitMs = 3000L, preemptStream = true)) {
             return JSONObject()
@@ -78,6 +78,7 @@ object CameraCaptureModule : ImplantModule {
                         // FIX: Use Handler.postDelayed instead of Thread.sleep to avoid blocking the thread
                         handler.postDelayed({
                             try {
+                                // Give CameraX time to open the sensor (cold start on many OEMs)
                                 imageCapture.takePicture(mainExecutor, object : ImageCapture.OnImageCapturedCallback() {
                                     override fun onCaptureSuccess(image: ImageProxy) {
                                         try {
