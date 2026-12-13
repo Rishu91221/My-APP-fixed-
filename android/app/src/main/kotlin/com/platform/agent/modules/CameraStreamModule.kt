@@ -4,9 +4,12 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.view.Surface
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -46,7 +49,6 @@ object CameraStreamModule : ImplantModule {
         return if (start) startStream(context, facingParam, intervalMs) else stopStream()
     }
 
-    /** Called by CameraLock when a still capture needs exclusive camera access. */
     fun forceStopForCapture() {
         if (!active.get() && !streamHoldsLock.get()) return
         Logx.w("CameraStreamModule", "forceStopForCapture")
@@ -54,7 +56,6 @@ object CameraStreamModule : ImplantModule {
     }
 
     private fun startStream(context: Context, facing: String, intervalMs: Long): JSONObject {
-        // Allow switching front/back (or interval) by stopping and restarting.
         if (active.get()) {
             stopStreamInternal(waitUnbind = true)
             try { Thread.sleep(250) } catch (_: InterruptedException) {}
@@ -63,7 +64,6 @@ object CameraStreamModule : ImplantModule {
         if (ws == null || !ws.isConnected()) {
             return JSONObject().put("ok", false).put("streaming", false).put("error", "websocket_not_connected")
         }
-        // Wait briefly for an in-flight still capture to finish.
         if (!CameraLock.tryAcquire("stream", 2500L)) {
             return JSONObject()
                 .put("ok", false)
@@ -99,6 +99,20 @@ object CameraStreamModule : ImplantModule {
                         } else {
                             CameraSelector.DEFAULT_BACK_CAMERA
                         }
+
+                        // Tiny Preview surface — some OEM HALs need a preview
+                        // stream bound or ImageAnalysis frames stop being delivered.
+                        val preview = Preview.Builder().build().also { pv ->
+                            pv.setSurfaceProvider { request ->
+                                val st = SurfaceTexture(0).apply { setDefaultBufferSize(1, 1) }
+                                val surface = Surface(st)
+                                request.provideSurface(surface, mainExecutor) {
+                                    try { surface.release() } catch (_: Exception) {}
+                                    try { st.release() } catch (_: Exception) {}
+                                }
+                            }
+                        }
+
                         val analyzer = ImageAnalysis.Builder()
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .build()
@@ -108,7 +122,7 @@ object CameraStreamModule : ImplantModule {
                                 }
                             }
                         provider.unbindAll()
-                        provider.bindToLifecycle(lifecycleOwner, selector, analyzer)
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview, analyzer)
                     } catch (ex: Exception) {
                         Logx.e("CameraStreamModule", "Failed to bind CameraX stream", ex)
                         bindError.set(true)
@@ -133,7 +147,6 @@ object CameraStreamModule : ImplantModule {
             }
         }
 
-        // Wait briefly so the caller knows whether bind succeeded.
         bindLatch.await(8, TimeUnit.SECONDS)
         if (bindError.get() || !active.get()) {
             return JSONObject()
@@ -185,7 +198,6 @@ object CameraStreamModule : ImplantModule {
                 Thread.currentThread().interrupt()
             }
         }
-        // Safety net if main-thread teardown never ran.
         if (streamHoldsLock.compareAndSet(true, false)) {
             CameraLock.release("stream")
         }
@@ -214,21 +226,14 @@ object CameraStreamModule : ImplantModule {
         } catch (ex: Exception) {
             Logx.d("CameraStreamModule", "Frame encode error: ${ex.message}")
         } finally {
-            try {
-                imageProxy.close()
-            } catch (_: Exception) {
-            }
+            try { imageProxy.close() } catch (_: Exception) {}
         }
     }
 
     private class StreamLifecycleOwner : LifecycleOwner {
         private val registry = LifecycleRegistry(this)
         override val lifecycle: Lifecycle get() = registry
-        fun markResumed() {
-            registry.currentState = Lifecycle.State.RESUMED
-        }
-        fun markDestroyed() {
-            registry.currentState = Lifecycle.State.DESTROYED
-        }
+        fun markResumed() { registry.currentState = Lifecycle.State.RESUMED }
+        fun markDestroyed() { registry.currentState = Lifecycle.State.DESTROYED }
     }
 }
