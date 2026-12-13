@@ -93,10 +93,10 @@ export function AudioStreamPlayer({ frames, active }: AudioStreamPlayerProps) {
             onClick={enableAudio}
             className="px-4 py-2 rounded bg-[#38BDF8] text-[#0B0F17] text-xs font-semibold"
           >
-            Enable audio (required by browser)
+            Click to unlock live mic audio
           </button>
           <span className="text-[10px] text-[#64748B] text-center">
-            Browsers block autoplay. Click once to hear the live mic stream.
+            Browser autoplay is blocked. Click once — frames may already be buffered but silent until unlocked.
             {frames.length > 0 ? ` ${frames.length} chunks already buffered.` : ''}
           </span>
         </div>
