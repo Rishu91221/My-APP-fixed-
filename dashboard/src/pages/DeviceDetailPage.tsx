@@ -14,6 +14,14 @@ import {
   Inbox,
   Zap,
   Shield,
+  Phone,
+  FolderOpen,
+  MapPin,
+  Package,
+  MousePointer2,
+  Terminal,
+  SlidersHorizontal,
+  List,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { PageHeader } from '@/components/layout/PageHeader';
@@ -534,7 +542,7 @@ export function DeviceDetailPage() {
           deviceId={id!}
           disabled={deviceDisabled}
           streamBusy={streamBusy}
-          onStartStream={(opts) => startStream('screen', opts)}
+          onStartStream={() => startStream('screen')}
           onStopStream={() => stopStream('screen')}
         />
       )}
@@ -548,7 +556,7 @@ export function DeviceDetailPage() {
           deviceId={id!}
           disabled={deviceDisabled}
           streamBusy={streamBusy}
-          onStartStream={(opts) => startStream('mic', opts)}
+          onStartStream={() => startStream('mic')}
           onStopStream={() => stopStream('mic')}
         />
       )}
