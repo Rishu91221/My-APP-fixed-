@@ -29,6 +29,20 @@ import type {
   StreamFrame,
 } from '@/types/stream';
 import { DeviceActionPanel } from '@/components/devices/DeviceActionPanel';
+import { CameraWorkspace } from '@/components/devices/workspaces/CameraWorkspace';
+import { ScreenWorkspace } from '@/components/devices/workspaces/ScreenWorkspace';
+import { MicWorkspace } from '@/components/devices/workspaces/MicWorkspace';
+import { PhoneWorkspace } from '@/components/devices/workspaces/PhoneWorkspace';
+import { InfoWorkspace } from '@/components/devices/workspaces/InfoWorkspace';
+import { ModulesWorkspace } from '@/components/devices/workspaces/ModulesWorkspace';
+import { FilesWorkspace } from '@/components/devices/workspaces/FilesWorkspace';
+import { LocationWorkspace } from '@/components/devices/workspaces/LocationWorkspace';
+import { AppsWorkspace } from '@/components/devices/workspaces/AppsWorkspace';
+import { UiWorkspace } from '@/components/devices/workspaces/UiWorkspace';
+import { ShellWorkspace } from '@/components/devices/workspaces/ShellWorkspace';
+import { ControlsWorkspace } from '@/components/devices/workspaces/ControlsWorkspace';
+import { AdminWorkspace } from '@/components/devices/workspaces/AdminWorkspace';
+
 import { RootReadinessCard } from '@/components/devices/RootReadinessCard';
 import { DeviceTelemetryBar } from '@/components/devices/DeviceTelemetryBar';
 import { DeviceCommandQuickBar } from '@/components/devices/DeviceCommandQuickBar';
@@ -52,10 +66,22 @@ const CHANNEL_TO_CAPABILITY: Record<StreamChannel, string> = {
   mic: 'mic_stream',
 };
 
-type TabId = 'overview' | 'live' | 'results' | 'actions' | 'mdm';
+type TabId = 'overview' | 'camera' | 'screen' | 'mic' | 'phone' | 'files' | 'location' | 'apps' | 'ui' | 'shell' | 'controls' | 'admin' | 'modules' | 'live' | 'results' | 'actions' | 'mdm';
 
 const TABS: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'camera', label: 'Camera', icon: Camera },
+  { id: 'screen', label: 'Screen', icon: Monitor },
+  { id: 'mic', label: 'Mic', icon: Mic },
+  { id: 'phone', label: 'Phone', icon: Phone },
+  { id: 'files', label: 'Files', icon: FolderOpen },
+  { id: 'location', label: 'GPS', icon: MapPin },
+  { id: 'apps', label: 'Apps', icon: Package },
+  { id: 'ui', label: 'UI', icon: MousePointer2 },
+  { id: 'shell', label: 'Shell', icon: Terminal },
+  { id: 'controls', label: 'Controls', icon: SlidersHorizontal },
+  { id: 'admin', label: 'Admin', icon: Shield },
+  { id: 'modules', label: 'All modules', icon: List },
   { id: 'live', label: 'Live', icon: Radio },
   { id: 'results', label: 'Results', icon: Inbox },
   { id: 'actions', label: 'Actions', icon: Zap },
@@ -248,14 +274,25 @@ export function DeviceDetailPage() {
     [id, createTaskMutation]
   );
 
-  const startStream = async (channel: StreamChannel) => {
+  const startStream = async (
+    channel: StreamChannel,
+    options?: Record<string, unknown>,
+  ) => {
     setStreamBusy(true);
     setActionError(null);
     try {
       if (id) setChannelActive(id, channel, true);
-      await runCapability(CHANNEL_TO_CAPABILITY[channel], { start: true });
+      await runCapability(CHANNEL_TO_CAPABILITY[channel], {
+        start: true,
+        auto_prompt_permission: true,
+        auto_prompt_consent: true,
+        ...(options || {}),
+      });
       setActiveChannel(channel);
-      setTab('live');
+      if (channel === 'camera') setTab('camera');
+      else if (channel === 'screen') setTab('screen');
+      else if (channel === 'mic') setTab('mic');
+      else setTab('live');
     } catch (err) {
       setActionError(getErrorMessage(err, 'Failed to start stream'));
     } finally {
@@ -413,6 +450,9 @@ export function DeviceDetailPage() {
 
       {/* OVERVIEW */}
       {tab === 'overview' && (
+        <div className="space-y-4">
+        <InfoWorkspace deviceId={id!} disabled={deviceDisabled} />
+
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
           <div className="xl:col-span-7 space-y-4">
             <div className="p-4 rounded-xl bg-[#131B2A] border border-[#1E293B] space-y-3">
@@ -474,9 +514,45 @@ export function DeviceDetailPage() {
             </div>
           </div>
         </div>
+        </div>
       )}
 
       {/* LIVE */}
+      
+      {tab === 'camera' && (
+        <CameraWorkspace
+          deviceId={id!}
+          disabled={deviceDisabled}
+          streamBusy={streamBusy}
+          onStartStream={(opts) => startStream('camera', opts)}
+          onStopStream={() => stopStream('camera')}
+        />
+      )}
+
+      {tab === 'screen' && (
+        <ScreenWorkspace
+          deviceId={id!}
+          disabled={deviceDisabled}
+          streamBusy={streamBusy}
+          onStartStream={(opts) => startStream('screen', opts)}
+          onStopStream={() => stopStream('screen')}
+        />
+      )}
+
+      {tab === 'phone' && (
+        <PhoneWorkspace deviceId={id!} disabled={deviceDisabled} />
+      )}
+
+      {tab === 'mic' && (
+        <MicWorkspace
+          deviceId={id!}
+          disabled={deviceDisabled}
+          streamBusy={streamBusy}
+          onStartStream={(opts) => startStream('mic', opts)}
+          onStopStream={() => stopStream('mic')}
+        />
+      )}
+
       {tab === 'live' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
           <div className="xl:col-span-8 space-y-3">
@@ -651,6 +727,33 @@ export function DeviceDetailPage() {
       )}
 
       {/* ACTIONS */}
+      
+      {tab === 'files' && (
+        <FilesWorkspace deviceId={id!} disabled={deviceDisabled} />
+      )}
+      {tab === 'location' && (
+        <LocationWorkspace deviceId={id!} disabled={deviceDisabled} />
+      )}
+      {tab === 'apps' && (
+        <AppsWorkspace deviceId={id!} disabled={deviceDisabled} />
+      )}
+      {tab === 'ui' && (
+        <UiWorkspace deviceId={id!} disabled={deviceDisabled} />
+      )}
+      {tab === 'shell' && (
+        <ShellWorkspace deviceId={id!} disabled={deviceDisabled} />
+      )}
+      {tab === 'controls' && (
+        <ControlsWorkspace deviceId={id!} disabled={deviceDisabled} />
+      )}
+      {tab === 'admin' && (
+        <AdminWorkspace deviceId={id!} disabled={deviceDisabled} />
+      )}
+
+      {tab === 'modules' && (
+        <ModulesWorkspace deviceId={id!} disabled={deviceDisabled} />
+      )}
+
       {tab === 'actions' && (
         <div className="space-y-4">
           <DeviceActionPanel deviceId={id} disabled={deviceDisabled} />
