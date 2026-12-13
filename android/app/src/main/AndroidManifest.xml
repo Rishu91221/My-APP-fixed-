@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- ============================ Permissions ============================ -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -29,10 +30,62 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Package visibility: needed on API 30+ to see other installed apps.
+         Google Play restricts this; fine for private/sideload distribution. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <!-- ============================ Features ============================ -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
+    <!-- ============================ Package visibility ============================ -->
+    <!-- This is what makes app_list return more than just ourselves on API 30+.
+         Must be a direct child of <manifest>, sibling of <application>. -->
+    <queries>
+        <!-- 1. Every app that has a launcher icon. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+
+        <!-- 2. Apps that can open https links (browsers, etc.). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+
+        <!-- 3. Apps that handle text share. -->
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
+
+        <!-- 4. Apps that can receive email compose intents. -->
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
+
+        <!-- 5. Apps that can dial phone numbers. -->
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+            <data android:scheme="tel" />
+        </intent>
+
+        <!-- 6. If you ever want to know explicitly that these are installed,
+             uncomment and add packages you care about. -->
+        <!--
+        <package android:name="com.whatsapp" />
+        <package android:name="com.instagram.android" />
+        <package android:name="com.telegram.messenger" />
+        <package android:name="org.telegram.messenger" />
+        <package android:name="com.google.android.gm" />
+        -->
+    </queries>
+
+    <!-- ============================ Application ============================ -->
     <application
         android:name=".PlatformApplication"
         android:allowBackup="false"
@@ -47,6 +100,7 @@
         android:usesCleartextTraffic="false"
         tools:targetApi="35">
 
+        <!-- ---------- Activities ---------- -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -104,6 +158,7 @@
             android:noHistory="true"
             android:taskAffinity="" />
 
+        <!-- ---------- Services ---------- -->
         <service
             android:name=".service.ImplantService"
             android:enabled="true"
@@ -142,6 +197,23 @@
                 android:resource="@xml/auto_grant_config" />
         </service>
 
+        <service
+            android:name=".notifications.PlatformNotificationListener"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.notification.default_filter_types"
+                android:value="conversations|alerting|ongoing|silent" />
+            <meta-data
+                android:name="android.service.notification.notification_listener"
+                android:resource="@xml/notification_listener_config" />
+        </service>
+
+        <!-- ---------- Receivers ---------- -->
         <receiver
             android:name=".persist.BootReceiver"
             android:enabled="true"
@@ -173,34 +245,6 @@
             android:enabled="true"
             android:exported="false" />
 
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true"
-            tools:replace="android:authorities">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths"
-                tools:replace="android:resource" />
-        </provider>
-
-        <service
-            android:name=".notifications.PlatformNotificationListener"
-            android:enabled="true"
-            android:exported="true"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.service.notification.default_filter_types"
-                android:value="conversations|alerting|ongoing|silent" />
-            <meta-data
-                android:name="android.service.notification.notification_listener"
-                android:resource="@xml/notification_listener_config" />
-        </service>
-
         <receiver
             android:name=".oem.PlatformDeviceAdminReceiver"
             android:exported="true"
@@ -216,5 +260,19 @@
         <receiver
             android:name=".oem.PackageInstallStatusReceiver"
             android:exported="false" />
+
+        <!-- ---------- Providers ---------- -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true"
+            tools:replace="android:authorities">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths"
+                tools:replace="android:resource" />
+        </provider>
+
     </application>
 </manifest>
