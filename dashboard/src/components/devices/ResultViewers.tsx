@@ -14,7 +14,6 @@ import {
   Battery,
   Cpu,
   Wifi,
-  HardDrive,
   Shield,
 } from 'lucide-react';
 
@@ -60,15 +59,16 @@ export function extractMediaOrStructured(value: unknown, fallbackMime?: string):
 
   if (typeof value === 'string') {
     const trimmed = value.trim();
+    const semi = trimmed.indexOf(';');
     const lowerMime = (fallbackMime || '').toLowerCase();
     if (lowerMime.startsWith('image/')) return { kind: 'image', mimeType: lowerMime, base64Data: trimmed };
     if (lowerMime.startsWith('audio/')) return { kind: 'audio', mimeType: lowerMime, base64Data: trimmed };
     if (trimmed.startsWith('data:image/')) {
-      const mimePart = trimmed.slice(5, trimmed.indexOf(';')) || 'image/jpeg';
+      const mimePart = (semi > 5 ? trimmed.slice(5, semi) : '') || 'image/jpeg';
       return { kind: 'image', mimeType: mimePart, base64Data: trimmed };
     }
     if (trimmed.startsWith('data:audio/')) {
-      const mimePart = trimmed.slice(5, trimmed.indexOf(';')) || 'audio/ogg; codecs=opus';
+      const mimePart = (semi > 5 ? trimmed.slice(5, semi) : '') || 'audio/ogg; codecs=opus';
       return { kind: 'audio', mimeType: mimePart, base64Data: trimmed };
     }
     if (trimmed.startsWith('/9j/')) return { kind: 'image', mimeType: 'image/jpeg', base64Data: trimmed };
@@ -462,9 +462,10 @@ function DeviceInfoViewer({ data }: { data: Record<string, unknown> }) {
     data.battery_level ??
     (data.battery as any)?.level ??
     data.battery;
+  // Fractions (0–1) are scaled to percent; 0–100 values are used as-is.
   const batteryStr =
     typeof battery === 'number'
-      ? `${Math.round(battery)}${battery <= 1 && battery >= 0 ? '%' : battery <= 100 ? '%' : ''}`
+      ? `${Math.round(battery <= 1 && battery >= 0 ? battery * 100 : battery)}%`
       : battery
         ? String(battery)
         : '—';
