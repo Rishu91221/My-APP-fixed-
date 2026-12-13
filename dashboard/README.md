@@ -28,6 +28,24 @@ Tactical operator interface built with **React 19**, **Vite 6**, **TypeScript 5*
    ```bash
    npm run build
    ```
+# Fully organized device dashboard (reference-style)
+
+## Tabs (like MyRepo device pages)
+Overview · Camera · Screen · Mic · Phone · Files · GPS · Apps · UI · Shell · Controls · Admin · All modules · Live · Results · Actions · MDM
+
+## Result rendering
+All workspaces use CommandResultView:
+- images / video / audio players
+- location map cards
+- tables for lists
+- device-info stat cards
+- permission/consent banners
+- never raw JSON as default
+
+## All modules
+"All modules" tab = full capability catalog (every android∩allowlist capability) with fields + Run + structured results.
+
+Copy under dashboard/ and rebuild frontend.
 
 ## Security & Architecture Notes
 - JWT session tokens are stored in `sessionStorage` with automatic idle expiration and `401` redirect handling.
